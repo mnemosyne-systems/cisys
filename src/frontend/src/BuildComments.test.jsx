@@ -8,6 +8,7 @@
 
 import React from "react";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -122,5 +123,55 @@ describe("BuildComments", () => {
         body: JSON.stringify({ body: "Changed" }),
       }),
     );
+  });
+
+  it("ignores stale initial load response when reloading after adding a comment", async () => {
+    let resolveInitial;
+    const initialPromise = new Promise((resolve) => {
+      resolveInitial = resolve;
+    });
+    const updatedComments = [
+      ...comments,
+      {
+        id: 3,
+        author: "carol",
+        body: "Fresh comment",
+        createdAt: "2026-01-01T00:02:00Z",
+        editable: true,
+        deletable: true,
+      },
+    ];
+    let getCount = 0;
+    const api = vi.fn((path, options) => {
+      if (options?.method === "POST") {
+        return Promise.resolve({});
+      }
+      getCount += 1;
+      return getCount === 1 ? initialPromise : Promise.resolve(updatedComments);
+    });
+
+    renderComments({ load: api });
+
+    // Wait for the slow initial load to start before adding a comment.
+    await waitFor(() =>
+      expect(api).toHaveBeenCalledWith(
+        "/project-pages/demo/builds/42/comments",
+      ),
+    );
+
+    fireEvent.change(screen.getByLabelText("New comment"), {
+      target: { value: "Fresh comment" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Add comment" }));
+
+    expect(await screen.findByText("Fresh comment")).toBeTruthy();
+
+    // Resolving the slow initial load afterwards must not overwrite the reload.
+    await act(async () => {
+      resolveInitial(comments);
+      await initialPromise;
+    });
+
+    expect(screen.getByText("Fresh comment")).toBeTruthy();
   });
 });

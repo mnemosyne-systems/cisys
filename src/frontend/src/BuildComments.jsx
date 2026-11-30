@@ -6,7 +6,7 @@
  *   OF THE PROGRAM CONSTITUTES RECIPIENT'S ACCEPTANCE OF THIS AGREEMENT.
  */
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { MessageSquare, Pencil, Save, Trash2, X } from "lucide-react";
 import { Button } from "./components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "./components/ui/card";
@@ -27,22 +27,28 @@ export default function BuildComments({
   const [editText, setEditText] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const requestRef = useRef(0);
 
   const loadComments = useCallback(async () => {
+    const request = ++requestRef.current;
     try {
-      setComments(
-        await load(
-          `/project-pages/${encodeURIComponent(name)}/builds/${buildId}/comments`,
-        ),
+      const next = await load(
+        `/project-pages/${encodeURIComponent(name)}/builds/${buildId}/comments`,
       );
+      if (request !== requestRef.current) return;
+      setComments(next);
     } catch (e) {
+      if (request !== requestRef.current) return;
       setError(e.message || "Unable to load the comments.");
     }
   }, [load, name, buildId]);
 
   useEffect(() => {
     const initial = setTimeout(loadComments, 0);
-    return () => clearTimeout(initial);
+    return () => {
+      clearTimeout(initial);
+      requestRef.current += 1;
+    };
   }, [loadComments]);
 
   async function save(path, method, body) {
