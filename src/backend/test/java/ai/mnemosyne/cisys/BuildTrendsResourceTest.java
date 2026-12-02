@@ -365,6 +365,22 @@ class BuildTrendsResourceTest {
         .statusCode(400);
     given().get("/api/reports/builds/trends?bucket=hour").then().statusCode(400);
     given().get("/api/reports/builds/trends?period=week").then().statusCode(400);
+    // Valid ISO-8601, but outside what PostgreSQL can store.
+    given()
+        .queryParam("from", "+300000-01-01T00:00:00Z")
+        .get("/api/reports/builds/trends")
+        .then()
+        .statusCode(400);
+    given()
+        .queryParam("to", "-300000-01-01T00:00:00Z")
+        .get("/api/reports/builds/trends")
+        .then()
+        .statusCode(400);
+    given()
+        .queryParam("to", "9999-12-31T23:59:59Z")
+        .get("/api/reports/builds/trends")
+        .then()
+        .statusCode(200);
   }
 
   @Test

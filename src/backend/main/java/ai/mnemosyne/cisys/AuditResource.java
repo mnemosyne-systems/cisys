@@ -38,6 +38,9 @@ public class AuditResource {
   static final int DEFAULT_PAGE = 50;
   static final int MAX_PAGE = 200;
   static final int MIN_SEARCH = 2;
+  // PostgreSQL cannot store every Instant; these years always fit.
+  static final Instant EARLIEST = Instant.parse("0001-01-01T00:00:00Z");
+  static final Instant LATEST = Instant.parse("9999-12-31T23:59:59Z");
 
   @Inject SecurityIdentity identity;
 
@@ -235,11 +238,16 @@ public class AuditResource {
   }
 
   private static Instant instant(String value, String name) {
+    Instant parsed;
     try {
-      return Instant.parse(value.strip());
+      parsed = Instant.parse(value.strip());
     } catch (DateTimeParseException e) {
       throw new BadRequestException(name + " must be an ISO-8601 instant");
     }
+    if (parsed.isBefore(EARLIEST) || parsed.isAfter(LATEST)) {
+      throw new BadRequestException(name + " must be between the years 1 and 9999");
+    }
+    return parsed;
   }
 
   private static <E extends Enum<E>> E enumValue(Class<E> type, String value) {

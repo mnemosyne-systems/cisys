@@ -778,11 +778,16 @@ public class BuildStatisticsResource {
     if (value == null || value.isBlank()) {
       return null;
     }
+    Instant parsed;
     try {
-      return Instant.parse(value.strip());
+      parsed = Instant.parse(value.strip());
     } catch (DateTimeParseException e) {
       throw invalid(name + " must be an ISO-8601 instant.");
     }
+    if (parsed.isBefore(AuditResource.EARLIEST) || parsed.isAfter(AuditResource.LATEST)) {
+      throw invalid(name + " must be between the years 1 and 9999.");
+    }
+    return parsed;
   }
 
   /** A 400 whose JSON body carries a message the UI can show as-is. */

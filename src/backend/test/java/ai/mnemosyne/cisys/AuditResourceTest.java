@@ -536,6 +536,11 @@ class AuditResourceTest {
     given().queryParam("outcome", "maybe").get(PATH).then().statusCode(400);
     given().queryParam("targetType", "planet").get(PATH).then().statusCode(400);
     given().queryParam("from", "yesterday").get(PATH).then().statusCode(400);
+    // Valid ISO-8601, but outside what PostgreSQL can store.
+    given().queryParam("from", "+300000-01-01T00:00:00Z").get(PATH).then().statusCode(400);
+    given().queryParam("to", "-300000-01-01T00:00:00Z").get(PATH).then().statusCode(400);
+    given().queryParam("from", "0001-01-01T00:00:00Z").get(PATH).then().statusCode(200);
+    given().queryParam("to", "9999-12-31T23:59:59Z").get(PATH).then().statusCode(200);
   }
 
   @Test
