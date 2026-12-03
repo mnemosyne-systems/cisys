@@ -267,6 +267,8 @@ reports:
 * `list` lists the workflow's dependencies and the files of the checkout.
 * `orangu` runs `orangu -p "<prompt>"` in the checkout and keeps what it prints, such as the review of `/auto_review`. `prompt` is required. The program runs on the cisys host, not in the build container, with no input.
 
+A report program gets only these environment variables of cisys: `PATH`, `HOME`, `USER`, `LANG`, `LC_ALL` and `TMPDIR`. The rest, such as database passwords and tokens, are left out. This only filters the environment: the program still runs as the OS user of cisys and can read whatever that user can, including the files under `HOME`.
+
 ### Settings > Reports
 
 Admins set up report types under **Settings** → **Reports**: the type (the key under `reports`), the installed Java class that runs it, and its variables, one `key=value` per line. The `orangu` class takes `path`, the path to the orangu executable; without it `orangu` is looked up on the `PATH` of cisys. The path is set here and cannot be set from a workflow. A type without a setting uses the built-in class of the same name.

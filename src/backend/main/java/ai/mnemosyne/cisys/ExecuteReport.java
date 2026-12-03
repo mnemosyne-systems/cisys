@@ -12,6 +12,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
@@ -36,13 +37,18 @@ public abstract class ExecuteReport implements ReportType {
     return TIMEOUT_SECONDS;
   }
 
+  /** The only variables of cisys's environment the program gets; the rest hold its secrets. */
+  static final List<String> INHERITED = List.of("PATH", "HOME", "USER", "LANG", "LC_ALL", "TMPDIR");
+
   @Override
   public Report run(Context context) throws IOException, InterruptedException {
-    Process p =
+    ProcessBuilder builder =
         new ProcessBuilder(command(context))
             .directory(context.checkout().toFile())
-            .redirectErrorStream(true)
-            .start();
+            .redirectErrorStream(true);
+    Map<String, String> environment = builder.environment();
+    environment.keySet().retainAll(INHERITED);
+    Process p = builder.start();
     // The program gets no input; one that waits for a terminal would otherwise run until the
     // timeout.
     p.getOutputStream().close();

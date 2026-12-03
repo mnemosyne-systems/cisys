@@ -52,6 +52,20 @@ class ExecuteReportTest {
   }
 
   @Test
+  void theProgramDoesNotGetTheServersSecrets(@TempDir Path checkout) throws Exception {
+    // Set by surefire in pom.xml.
+    assertEquals("leaked", System.getenv("CISYS_TEST_SECRET"));
+    String seen = running("echo \"${CISYS_TEST_SECRET-unset}\"").run(context(checkout)).content();
+    assertEquals("unset\n", seen);
+  }
+
+  @Test
+  void theProgramGetsThePath(@TempDir Path checkout) throws Exception {
+    assertEquals(
+        System.getenv("PATH") + "\n", running("echo \"$PATH\"").run(context(checkout)).content());
+  }
+
+  @Test
   void aProgramThatPrintsAndEndsIsKept(@TempDir Path checkout) throws Exception {
     assertEquals("hi\n", running("echo hi").run(context(checkout)).content());
   }
