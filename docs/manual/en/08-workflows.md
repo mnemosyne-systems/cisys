@@ -43,7 +43,7 @@ The workflow does not name a repository or a branch. The build uses the project'
 |-----|----------|---------|
 | `name` | yes | The workflow name, shown in the build log. |
 | `container` | yes | The container image the build starts from, for example `alpine:3.23`. |
-| `environment` | no | Environment variables for every step, as a list of `name` and `value`. |
+| `environment` | no | Environment variables for every step, as a list of `name` and `value` (or `secret`, see **Secrets**). |
 | `dependencies` | no | Packages to install before the checkout, as a list of `name` and `value`. Top level only. |
 | `jobs` | yes | One or more jobs, run in order. |
 | `jobs[].job` | yes | The job name. |
@@ -97,7 +97,24 @@ jobs:
 * `value` is taken literally: `$HOME`, backticks and quotes are not expanded. Numbers and `true`/`false` become their text, so `5432` is `"5432"`. A value is at most 4000 characters; write `""` for an empty value. Lists and nested blocks are rejected.
 * A variable can replace one the image sets, such as `PATH` or `HOME`.
 * Installing the tools and cloning the branch do not see these variables. They apply to the steps only.
-* The workflow file is stored with each build and shown on the build page, so never put secrets in `environment`.
+* The workflow file is stored with each build and shown on the build page, so never put secret values in `environment`; use `secret` instead.
+
+### Secrets
+
+A project's admins and LEADs store secrets in the **Secrets** card under **Project settings > General**. Values are encrypted with `cisys.secret-key` and can be replaced or removed, never read back. An `environment` entry reads one with `secret` instead of `value`:
+
+```yaml
+environment:
+  - name: NPM_TOKEN
+    secret: NPM_TOKEN
+```
+
+* The value reaches the steps through a Podman secret mount. It is not written into the Dockerfile, a layer, the image, the build arguments or the build page.
+* Every occurrence of a value, and of each of its lines, is stored as `***` in the build log. Values must be at least 4 characters. Reports and artifacts are not masked.
+* A build fails when the project has no secret of that name.
+* Pull request builds do not get secrets: the variable is empty.
+* Docker builds cannot use secrets.
+* When a LEAD changes the repository URL, the project's secrets are deleted.
 
 ### Dependencies
 

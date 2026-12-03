@@ -602,3 +602,17 @@ CREATE INDEX IF NOT EXISTS webhookdelivery_pending ON webhookdelivery (nextattem
 CREATE INDEX IF NOT EXISTS webhookdelivery_webhook ON webhookdelivery (webhookid, id DESC);
 CREATE INDEX IF NOT EXISTS webhookdelivery_build ON webhookdelivery (buildid);
 CREATE SEQUENCE IF NOT EXISTS webhookdelivery_seq START WITH 1 INCREMENT BY 50;
+
+-- Values a workflow reads with secret: NAME, AES-GCM encrypted for the project and name. They go
+-- with the project.
+CREATE TABLE IF NOT EXISTS projectsecret (
+    id bigint NOT NULL,
+    projectid bigint NOT NULL,
+    name character varying(100) NOT NULL,
+    value bytea NOT NULL,
+    updatedat timestamp(6) with time zone NOT NULL,
+    CONSTRAINT projectsecret_pkey PRIMARY KEY (id),
+    CONSTRAINT projectsecret_project FOREIGN KEY (projectid) REFERENCES project (id) ON DELETE CASCADE,
+    CONSTRAINT projectsecret_project_name UNIQUE (projectid, name)
+);
+CREATE SEQUENCE IF NOT EXISTS projectsecret_seq START WITH 1 INCREMENT BY 50;

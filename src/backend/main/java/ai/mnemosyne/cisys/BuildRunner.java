@@ -60,6 +60,7 @@ public class BuildRunner {
   @Inject RepositoryUrlValidator repositoryUrls;
   @Inject RepositoryMirror mirrors;
   @Inject ProjectCredentials projectCredentials;
+  @Inject CredentialCipher cipher;
 
   @Inject ProjectCache caches;
 
@@ -1037,6 +1038,38 @@ public class BuildRunner {
     }
   }
 
+  /** Prefixes the environment variable podman reads a secret from. */
+  static final String SECRET_ENVIRONMENT = "CISYS_SECRET_";
+
+  /**
+   * The decrypted values of the project secrets {@code names}. A missing secret fails the build, as
+   * does one that cannot be decrypted; the message never holds a value.
+   */
+  Map<String, String> secrets(Long projectId, java.util.Set<String> names) {
+    Map<String, byte[]> stored =
+        QuarkusTransaction.requiringNew()
+            .call(() -> {
+              Map<String, byte[]> found = new java.util.HashMap<>();
+              if (projectId != null) {
+                ProjectSecret.of(projectId).forEach(s -> found.put(s.name, s.value));
+              }
+              return found;
+            });
+    Map<String, String> values = new java.util.LinkedHashMap<>();
+    for (String name : names) {
+      byte[] value = stored.get(name);
+      if (value == null) {
+        throw new IllegalArgumentException("The project has no secret " + name);
+      }
+      try {
+        values.put(name, cipher.decrypt(value, ProjectSecret.context(projectId, name)));
+      } catch (CredentialCipher.CredentialException e) {
+        throw new IllegalArgumentException("Secret " + name + " cannot be decrypted");
+      }
+    }
+    return values;
+  }
+
   /**
    * The token a build fetches with. A pull request build never gets one. Otherwise a queued team
    * reference is resolved only against the same team and repository URL; rotating the token applies
@@ -1325,6 +1358,19 @@ public class BuildRunner {
       if (workflow.hasArtifacts() && !runtime.equals("podman")) {
         throw new IllegalArgumentException("Artifacts are not supported with docker");
       }
+      Map<String, String> secrets = Map.of();
+      if (!workflow.secrets().isEmpty()) {
+        if (!runtime.equals("podman")) {
+          throw new IllegalArgumentException("Secrets are not supported with docker");
+        }
+        if (requireLocalMirror) {
+          // Code from a pull request must not read them; the variables are empty.
+          log.line("==> Secrets are not passed to pull request builds");
+        } else {
+          secrets = secrets(projectId, workflow.secrets());
+          log.mask(secrets.values());
+        }
+      }
       String base = workflow.container();
       ImageReference.Resolved from = ImageReference.resolve(base, localImages());
       QuarkusTransaction.requiringNew()
@@ -1347,7 +1393,8 @@ public class BuildRunner {
                   + " is image "
                   + from.id()
                   + ", tagged for this build\n"
-                  + workflow.containerfile(baseTag(id), !allowlist.isEmpty(), cache)
+                  + workflow.containerfile(
+                      baseTag(id), !allowlist.isEmpty(), cache, secrets.keySet())
               : workflow.containerfile(from.id(), !allowlist.isEmpty(), cache);
       // Stored before it runs, so the build page shows what ran, also when it failed.
       String shown =
@@ -1394,12 +1441,27 @@ public class BuildRunner {
           // stay rootless, without privileges and without network of their own.
           build.add("--security-opt=label=disable");
         }
+        // The values travel in podman's environment, never on its command line.
+        Map<String, String> secretEnvironment = new java.util.HashMap<>();
+        for (Map.Entry<String, String> secret : secrets.entrySet()) {
+          String variable = SECRET_ENVIRONMENT + secret.getKey();
+          secretEnvironment.put(variable, secret.getValue());
+          build.add("--secret=id=" + secret.getKey() + ",env=" + variable);
+        }
         build.add(context.toString());
         header(log, "Dockerfile", containerfile, build);
         if (handle.cancelled) {
           throw new CancellationException();
         }
-        result = stream(build, timeoutSeconds, log, logMaxBytes, p -> started(handle, p));
+        result =
+            stream(
+                build,
+                timeoutSeconds,
+                log,
+                logMaxBytes,
+                p -> started(handle, p),
+                secretEnvironment);
+        log.endOutput();
         outputBytes = result.totalBytes();
       } else {
         // The Docker legacy builder enforces the resource flags, but it has no per-RUN network

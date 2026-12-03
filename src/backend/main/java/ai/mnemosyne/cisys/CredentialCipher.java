@@ -63,18 +63,30 @@ public class CredentialCipher {
 
   /** Encrypts a token bound to a team; the result is safe to store as {@code bytea}. */
   public byte[] encrypt(String token, Long teamId) {
+    if (teamId == null) {
+      throw new IllegalArgumentException("team id is required");
+    }
+    return encrypt(token, teamId.toString());
+  }
+
+  /**
+   * Encrypts {@code token} bound to {@code context}, which must be given again to decrypt it. Team
+   * tokens use the team ID; other callers use a prefixed context, so a value cannot be moved
+   * between kinds or owners.
+   */
+  public byte[] encrypt(String token, String context) {
     if (token == null) {
       throw new IllegalArgumentException("token is required");
     }
-    if (teamId == null) {
-      throw new IllegalArgumentException("team id is required");
+    if (context == null) {
+      throw new IllegalArgumentException("context is required");
     }
     try {
       byte[] nonce = new byte[NONCE_BYTES];
       random.nextBytes(nonce);
       Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
       cipher.init(Cipher.ENCRYPT_MODE, key(), new GCMParameterSpec(TAG_BITS, nonce));
-      cipher.updateAAD(teamId.toString().getBytes(StandardCharsets.UTF_8));
+      cipher.updateAAD(context.getBytes(StandardCharsets.UTF_8));
       byte[] encrypted = cipher.doFinal(token.getBytes(StandardCharsets.UTF_8));
       byte[] stored = new byte[1 + NONCE_BYTES + encrypted.length];
       stored[0] = VERSION;
@@ -89,13 +101,21 @@ public class CredentialCipher {
 
   /** Decrypts a team-bound token; a tampered value, team or key is rejected. */
   public String decrypt(byte[] stored, Long teamId) {
+    if (teamId == null) {
+      throw new CredentialException(CANNOT_DECRYPT);
+    }
+    return decrypt(stored, teamId.toString());
+  }
+
+  /** Decrypts a value stored with {@link #encrypt(String, String)} for the same context. */
+  public String decrypt(byte[] stored, String context) {
     if (stored == null || stored.length < 1 + NONCE_BYTES + TAG_BITS / 8) {
       throw new CredentialException(CANNOT_DECRYPT);
     }
     if (stored[0] != VERSION) {
       throw new CredentialException(CANNOT_DECRYPT);
     }
-    if (teamId == null) {
+    if (context == null) {
       throw new CredentialException(CANNOT_DECRYPT);
     }
     try {
@@ -103,7 +123,7 @@ public class CredentialCipher {
       System.arraycopy(stored, 1, nonce, 0, NONCE_BYTES);
       Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
       cipher.init(Cipher.DECRYPT_MODE, key(), new GCMParameterSpec(TAG_BITS, nonce));
-      cipher.updateAAD(teamId.toString().getBytes(StandardCharsets.UTF_8));
+      cipher.updateAAD(context.getBytes(StandardCharsets.UTF_8));
       byte[] plaintext = cipher.doFinal(stored, 1 + NONCE_BYTES, stored.length - 1 - NONCE_BYTES);
       return new String(plaintext, StandardCharsets.UTF_8);
     } catch (GeneralSecurityException e) {
