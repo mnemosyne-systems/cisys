@@ -40,6 +40,7 @@ export default function ProjectMembers({
   loadError, // string | "" — the list itself failed to load
   user,
   isAdmin,
+  effectiveRole, // backend-resolved project role ("ADMIN", "LEAD", "MEMBER")
   busy, // a save is in flight
   onRetry, // () => void — re-fetch members after a load failure
 }) {
@@ -51,9 +52,13 @@ export default function ProjectMembers({
 
   const originalMap = toMap(original ?? []);
   const selfKey = key(user?.username ?? "");
-  const me = draft?.get(selfKey);
+  const me = originalMap.get(selfKey);
+  const canLead =
+    effectiveRole != null
+      ? effectiveRole === "LEAD" || effectiveRole === "ADMIN"
+      : me?.role === "LEAD";
   // A failed team-list load makes the team read-only: the UI cannot know the baseline.
-  const canManage = !loadError && (isAdmin || me?.role === "LEAD");
+  const canManage = !loadError && (isAdmin || canLead);
   const readOnly = original !== null && draft !== null && !canManage;
 
   // Rows: original members in server order first, then staged additions appended.

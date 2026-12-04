@@ -163,10 +163,87 @@ describe("ProjectMembers (staged)", () => {
     expect(screen.getByLabelText("User")).toBeTruthy();
   });
 
+  it("lets a team-inherited LEAD manage the team without direct LEAD membership", () => {
+    const teamLead = {
+      username: "team-lead",
+      subject: "team-lead-id",
+      roles: ["lead"],
+    };
+    const Harness = () => {
+      const [draft, setDraft] = useState(() =>
+        toMap([
+          { username: "owner", role: "LEAD" },
+          { username: "team-lead", role: "MEMBER" },
+        ]),
+      );
+      return (
+        <ProjectMembers
+          original={[
+            { username: "owner", role: "LEAD" },
+            { username: "team-lead", role: "MEMBER" },
+          ]}
+          draft={draft}
+          users={["owner", "team-lead", "neo"]}
+          onDraftChange={setDraft}
+          user={teamLead}
+          isAdmin={false}
+          effectiveRole="LEAD"
+          busy={false}
+        />
+      );
+    };
+    render(<Harness />);
+    expect(screen.getByLabelText("Role for owner")).toBeTruthy();
+    expect(screen.getByLabelText("User")).toBeTruthy();
+    expect(
+      screen.queryByText(
+        "Only the project's leads and admins can change the team.",
+      ),
+    ).toBeNull();
+  });
+
+  it("keeps controls editable when a direct LEAD stages self-demotion before Save", async () => {
+    renderCard({});
+    await choose("Role for lead", "member");
+    expect(screen.getByLabelText("Role for lead").textContent).toContain(
+      "member",
+    );
+    expect(screen.getByLabelText("Role for member")).toBeTruthy();
+    expect(screen.getByLabelText("User")).toBeTruthy();
+  });
+
   it("is read-only for a plain project member", () => {
     renderCard({ user: memberUser });
     expect(screen.queryByLabelText("User")).toBeNull();
     expect(screen.queryByLabelText("Role for member")).toBeNull();
+    expect(
+      screen.getByText(
+        "Only the project's leads and admins can change the team.",
+      ),
+    ).toBeTruthy();
+  });
+
+  it("stays read-only when effectiveRole is MEMBER", () => {
+    const Harness = () => {
+      const [draft, setDraft] = useState(() =>
+        toMap([{ username: "owner", role: "LEAD" }]),
+      );
+      return (
+        <ProjectMembers
+          original={[{ username: "owner", role: "LEAD" }]}
+          draft={draft}
+          users={["owner", "member"]}
+          onDraftChange={setDraft}
+          user={memberUser}
+          isAdmin={false}
+          effectiveRole="MEMBER"
+          busy={false}
+        />
+      );
+    };
+    render(<Harness />);
+    expect(screen.queryByLabelText("User")).toBeNull();
+    expect(screen.queryByLabelText("Role for owner")).toBeNull();
     expect(
       screen.getByText(
         "Only the project's leads and admins can change the team.",

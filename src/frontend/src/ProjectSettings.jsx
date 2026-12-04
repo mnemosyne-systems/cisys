@@ -678,6 +678,7 @@ export default function ProjectSettings({
             loadError={memberLoadError}
             user={user}
             isAdmin={isAdmin}
+            effectiveRole={project.effectiveRole}
             busy={busy}
           />
         </TabsContent>

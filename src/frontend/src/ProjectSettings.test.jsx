@@ -610,6 +610,38 @@ describe("ProjectSettings tabs (Team save semantics)", () => {
     // And there is nothing to discard or save anymore; the buttons hide.
     expect(screen.queryByRole("button", { name: "Save changes" })).toBeNull();
   });
+
+  it("lets a team-inherited LEAD manage project members without direct LEAD membership", async () => {
+    const calls = [];
+    const members = [
+      { username: "owner", role: "LEAD" },
+      { username: "lead", role: "MEMBER" },
+    ];
+    renderUnified(apiMock(calls, members), {
+      ...project(),
+      teamId: 7,
+      teamName: "build",
+      effectiveRole: "LEAD",
+    });
+    fireEvent.mouseDown(screen.getByRole("tab", { name: "Team" }));
+    await screen.findByLabelText("User");
+    expect(
+      screen.queryByText(
+        "Only the project's leads and admins can change the team.",
+      ),
+    ).toBeNull();
+    await choose("User", "neo");
+    fireEvent.click(screen.getByRole("button", { name: "Add member" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    await vi.waitFor(() =>
+      expect(
+        calls.some(
+          ([m, p, b]) =>
+            m === "POST" && p === "/projects/1/team" && b?.username === "neo",
+        ),
+      ).toBe(true),
+    );
+  });
 });
 
 describe("ProjectSettings team assignment", () => {
