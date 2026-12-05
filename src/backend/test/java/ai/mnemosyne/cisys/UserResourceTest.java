@@ -454,6 +454,61 @@ class UserResourceTest {
   @Test
   @TestSecurity(user = "lead", roles = "lead")
   @JwtSecurity(claims = {@Claim(key = "sub", value = "lead-id")})
+  void leadCannotResetMembersWithProjectsOutsideTheirScope() {
+    // Assigning first must not make a member of another project resettable.
+    given()
+        .contentType("application/json")
+        .body("{\"projectIds\":[" + leadProject + "]}")
+        .when()
+        .put("/api/users/member2-id")
+        .then()
+        .statusCode(200)
+        .body("resettable", equalTo(false));
+    given()
+        .contentType("application/json")
+        .body("{\"password\":\"Temp1234\"}")
+        .when()
+        .put("/api/users/member2-id/password")
+        .then()
+        .statusCode(404);
+    assertFalse(TestUserDirectory.PASSWORDS.containsKey("member2-id"));
+
+    given()
+        .when()
+        .get("/api/users")
+        .then()
+        .body("users.find { it.username == 'member' }.resettable", equalTo(true));
+
+    Long teamId = team("gamma", "other-lead-id");
+    teamMember(teamId, "member-id", ProjectMember.TeamRole.MEMBER);
+    QuarkusTransaction.requiringNew()
+        .run(() -> {
+          Project p = new Project();
+          p.name = "gamma";
+          p.repositoryUrl = "https://github.com/org/gamma";
+          p.privateRepository = true;
+          p.ownerSubject = "other-lead-id";
+          p.teamId = teamId;
+          p.persist();
+        });
+    given()
+        .when()
+        .get("/api/users")
+        .then()
+        .body("users.find { it.username == 'member' }.resettable", equalTo(false));
+    given()
+        .contentType("application/json")
+        .body("{\"password\":\"Temp1234\"}")
+        .when()
+        .put("/api/users/member-id/password")
+        .then()
+        .statusCode(404);
+    assertFalse(TestUserDirectory.PASSWORDS.containsKey("member-id"));
+  }
+
+  @Test
+  @TestSecurity(user = "lead", roles = "lead")
+  @JwtSecurity(claims = {@Claim(key = "sub", value = "lead-id")})
   void leadCannotTouchUsersWithoutACisysRole() {
     TestUserDirectory.add("norole-id", "norole", null);
     assign("norole-id", leadProject);

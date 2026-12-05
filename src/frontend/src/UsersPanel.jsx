@@ -563,7 +563,7 @@ export default function UsersPanel({ api, user, tabs }) {
                     ) : (
                       <span aria-hidden="true" />
                     )}
-                    {u.manageable && (admin || u.projects.length > 0) ? (
+                    {u.resettable ? (
                       <Button
                         type="button"
                         size="icon"

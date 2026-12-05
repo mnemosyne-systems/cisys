@@ -85,8 +85,8 @@ public class UserResource {
   public record ProjectRef(Long id, String name) {}
 
   /**
-   * A user. {@code manageable} tells whether the caller may change it; a lead only sees the
-   * projects in their own scope.
+   * A user. {@code manageable} tells whether the caller may change it and {@code resettable}
+   * whether it may set its password; a lead only sees the projects in their own scope.
    */
   public record View(
       String id,
@@ -97,6 +97,7 @@ public class UserResource {
       String role,
       boolean enabled,
       boolean manageable,
+      boolean resettable,
       List<ProjectRef> projects) {}
 
   /** One page of users and how many match in all. */
@@ -360,7 +361,8 @@ public class UserResource {
   }
 
   /**
-   * Sets a temporary password. Admins for anyone; leads for the members assigned to their projects.
+   * Sets a temporary password. Admins for anyone; leads for members whose every project, direct or
+   * through a team, is one the lead leads.
    */
   @PUT
   @Path("/{id}/password")
@@ -371,11 +373,9 @@ public class UserResource {
   public Response password(@PathParam("id") String id, Password input) {
     Caller caller = caller();
     User user = directory.find(id).orElseThrow(NotFoundException::new);
-    if (!caller.admin()) {
-      if (!"member".equals(directory.role(id))
-          || !ProjectMember.subjects(caller.projects()).contains(id)) {
-        throw new NotFoundException();
-      }
+    Map<String, Set<Long>> reach = caller.admin() ? Map.of() : ProjectRoles.projectIds(List.of(id));
+    if (!resettable(caller, directory.role(id), reach.get(id))) {
+      throw new NotFoundException();
     }
     directory.setPassword(id, password(input == null ? null : input.password()));
     audit.bestEffortSuccess(
@@ -484,6 +484,7 @@ public class UserResource {
     if (!projectIds.isEmpty()) {
       Project.<Project>list("id in ?1", projectIds).forEach(p -> names.put(p.id, p.name));
     }
+    Map<String, Set<Long>> reach = caller.admin() ? Map.of() : ProjectRoles.projectIds(ids);
     List<View> views = new ArrayList<>();
     for (User u : users) {
       String role = roles.of(u.id());
@@ -495,6 +496,7 @@ public class UserResource {
               .sorted(Comparator.comparing(ProjectRef::name))
               .toList();
       boolean manageable = caller.admin() || "member".equals(role);
+      boolean resettable = resettable(caller, role, reach.get(u.id()));
       views.add(
           new View(
               u.id(),
@@ -505,9 +507,21 @@ public class UserResource {
               role,
               u.enabled(),
               manageable,
+              resettable,
               projects));
     }
     return views;
+  }
+
+  /**
+   * Whether the caller may set the user's password. A lead must lead every project the member can
+   * reach, or the reset would hand over access beyond the lead's own.
+   */
+  private static boolean resettable(Caller caller, String role, Set<Long> reachable) {
+    if (caller.admin()) {
+      return true;
+    }
+    return "member".equals(role) && reachable != null && caller.projects().containsAll(reachable);
   }
 
   private static boolean matches(User u, String search) {
