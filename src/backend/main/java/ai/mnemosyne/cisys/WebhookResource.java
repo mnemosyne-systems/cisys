@@ -41,7 +41,7 @@ import java.util.Objects;
 @Authenticated
 public class WebhookResource {
   static final int DELIVERY_LIMIT = 50;
-  static final String KEY_MISSING = "Webhooks need CISYS_SECRET_KEY to be configured";
+  static final String KEY_MISSING = "Webhooks need the master key to be configured";
 
   @Inject ProjectAccess access;
   @Inject AuditService audit;

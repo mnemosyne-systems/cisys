@@ -124,7 +124,7 @@ Only HTTPS repositories on an allowed host are accepted for builds. Redirects, e
 
 ## Private Git repositories
 
-cisys supports two private-repository credential methods. An environment-variable reference names a variable such as `CISYS_GIT_ACME_APP`. Alternatively, a team LEAD or admin can enter a token for a team in Users → Teams; cisys encrypts it with AES-256-GCM using `CISYS_SECRET_KEY` and the team id as additional authenticated data, stores it on the team, and never returns it. Both methods are used for branch discovery, automatic builds and manual builds.
+cisys supports two private-repository credential methods. An environment-variable reference names a variable such as `CISYS_GIT_ACME_APP`. Alternatively, a team LEAD or admin can enter a token for a team in Users → Teams; cisys encrypts it with AES-256-GCM using a key derived from the master key file and the team id as additional authenticated data, stores it on the team, and never returns it. Both methods are used for branch discovery, automatic builds and manual builds.
 
 * The variable name starts with `CISYS_GIT_`, followed by 1 to 80 capital letters, digits or underscores. The names that configure the backend, such as `CISYS_GIT_ALLOWED_HOSTS`, cannot be used.
 * Only admins can set the project environment-variable reference. Team LEADs and admins can set or clear the team token.

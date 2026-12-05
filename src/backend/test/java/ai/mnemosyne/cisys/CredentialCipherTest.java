@@ -13,34 +13,92 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
+import java.security.GeneralSecurityException;
+import java.security.SecureRandom;
 import java.util.Arrays;
 import java.util.Base64;
+import javax.crypto.Cipher;
+import javax.crypto.spec.GCMParameterSpec;
+import javax.crypto.spec.SecretKeySpec;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 class CredentialCipherTest {
   private static final String TOKEN = "ghp_a-very-secret-token";
   private static final Long TEAM_ID = 42L;
 
-  private static String key(int fill) {
-    byte[] bytes = new byte[CredentialCipher.KEY_BYTES];
-    Arrays.fill(bytes, (byte) fill);
-    return Base64.getEncoder().encodeToString(bytes);
+  /** A former CISYS_SECRET_KEY: base64 of "0123456789abcdef0123456789abcdef". */
+  static final String LEGACY_KEY = "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=";
+
+  @TempDir static Path dir;
+
+  // Each key costs a 600,000-iteration derivation, so the ciphers are shared.
+  private static CredentialCipher cipher;
+  private static CredentialCipher other;
+
+  @BeforeAll
+  static void keys() throws IOException {
+    cipher = cipher("a", "first-master-key");
+    other = cipher("b", "second-master-key");
   }
 
-  private static CredentialCipher cipher(String key) {
-    return new CredentialCipher(key);
+  private static CredentialCipher cipher(String name, String key) throws IOException {
+    Path file = dir.resolve(name).resolve("master.key");
+    MasterKey.create(file, key);
+    return new CredentialCipher(file);
+  }
+
+  /** A value as the former cipher wrote it with {@link #LEGACY_KEY}. */
+  static byte[] legacy(String plaintext, Long id) throws GeneralSecurityException {
+    byte[] nonce = new byte[CredentialCipher.NONCE_BYTES];
+    new SecureRandom().nextBytes(nonce);
+    Cipher aes = Cipher.getInstance("AES/GCM/NoPadding");
+    aes.init(
+        Cipher.ENCRYPT_MODE,
+        new SecretKeySpec(Base64.getDecoder().decode(LEGACY_KEY), "AES"),
+        new GCMParameterSpec(CredentialCipher.TAG_BITS, nonce));
+    aes.updateAAD(id.toString().getBytes(StandardCharsets.UTF_8));
+    byte[] encrypted = aes.doFinal(plaintext.getBytes(StandardCharsets.UTF_8));
+    byte[] stored = new byte[1 + nonce.length + encrypted.length];
+    stored[0] = CredentialCipher.LEGACY_VERSION;
+    System.arraycopy(nonce, 0, stored, 1, nonce.length);
+    System.arraycopy(encrypted, 0, stored, 1 + nonce.length, encrypted.length);
+    return stored;
+  }
+
+  @Test
+  void readsAndReencryptsAValueWrittenWithTheFormerKey() throws GeneralSecurityException {
+    CredentialCipher migrating =
+        new CredentialCipher(dir.resolve("a").resolve("master.key"), LEGACY_KEY);
+    byte[] old = legacy(TOKEN, TEAM_ID);
+    assertTrue(CredentialCipher.isLegacy(old));
+    assertEquals(TOKEN, migrating.decrypt(old, TEAM_ID));
+    byte[] next = migrating.reencrypt(old, TEAM_ID);
+    assertEquals(CredentialCipher.VERSION, next[0]);
+    assertEquals(TOKEN, cipher.decrypt(next, TEAM_ID));
+    assertThrows(CredentialCipher.CredentialException.class, () -> migrating.decrypt(old, 43L));
+  }
+
+  @Test
+  void rejectsAValueWrittenWithTheFormerKeyWhenItIsNotSet() throws GeneralSecurityException {
+    byte[] old = legacy(TOKEN, TEAM_ID);
+    assertThrows(CredentialCipher.CredentialException.class, () -> cipher.decrypt(old, TEAM_ID));
   }
 
   @Test
   void roundTripsAToken() {
-    CredentialCipher cipher = cipher(key(1));
     byte[] stored = cipher.encrypt(TOKEN, TEAM_ID);
     assertEquals(TOKEN, cipher.decrypt(stored, TEAM_ID));
   }
 
   @Test
   void writesTheFormatVersionAndAFreshNonce() {
-    CredentialCipher cipher = cipher(key(2));
     byte[] first = cipher.encrypt(TOKEN, TEAM_ID);
     byte[] second = cipher.encrypt(TOKEN, TEAM_ID);
     assertEquals(CredentialCipher.VERSION, first[0]);
@@ -56,7 +114,6 @@ class CredentialCipherTest {
 
   @Test
   void rejectsATamperedCiphertext() {
-    CredentialCipher cipher = cipher(key(3));
     byte[] stored = cipher.encrypt(TOKEN, TEAM_ID);
     stored[stored.length - 1] ^= 1;
     CredentialCipher.CredentialException failure =
@@ -66,50 +123,64 @@ class CredentialCipherTest {
   }
 
   @Test
-  void rejectsADifferentKey() {
-    byte[] stored = cipher(key(4)).encrypt(TOKEN, TEAM_ID);
-    CredentialCipher other = cipher(key(5));
+  void rejectsADifferentMasterKey() {
+    byte[] stored = cipher.encrypt(TOKEN, TEAM_ID);
     assertThrows(CredentialCipher.CredentialException.class, () -> other.decrypt(stored, TEAM_ID));
   }
 
   @Test
   void rejectsADifferentTeamId() {
-    byte[] stored = cipher(key(4)).encrypt(TOKEN, TEAM_ID);
-    assertThrows(
-        CredentialCipher.CredentialException.class, () -> cipher(key(4)).decrypt(stored, 43L));
+    byte[] stored = cipher.encrypt(TOKEN, TEAM_ID);
+    assertThrows(CredentialCipher.CredentialException.class, () -> cipher.decrypt(stored, 43L));
   }
 
   @Test
-  void rejectsAMissingKeyWithoutLeakingTheToken() {
-    CredentialCipher cipher = cipher("");
+  void rejectsAMissingFileWithoutLeakingTheToken() {
+    CredentialCipher missing = new CredentialCipher(dir.resolve("none").resolve("master.key"));
     CredentialCipher.CredentialException failure =
         assertThrows(
-            CredentialCipher.CredentialException.class, () -> cipher.encrypt(TOKEN, TEAM_ID));
+            CredentialCipher.CredentialException.class, () -> missing.encrypt(TOKEN, TEAM_ID));
     assertTrue(failure.getMessage().contains("not configured"));
     assertFalse(failure.getMessage().contains(TOKEN));
+    assertThrows(CredentialCipher.CredentialException.class, missing::checkKey);
   }
 
   @Test
-  void rejectsAnInvalidKey() {
-    assertThrows(
-        CredentialCipher.CredentialException.class,
-        () -> cipher("not-base64").encrypt(TOKEN, TEAM_ID));
-    String shortKey = Base64.getEncoder().encodeToString(new byte[16]);
-    assertThrows(
-        CredentialCipher.CredentialException.class, () -> cipher(shortKey).encrypt(TOKEN, TEAM_ID));
+  void rejectsAnUnsafeFileWithoutNamingIt() throws IOException {
+    Path file = dir.resolve("unsafe").resolve("master.key");
+    MasterKey.create(file, "unsafe-master-key");
+    Files.setPosixFilePermissions(file, PosixFilePermissions.fromString("rw-r--r--"));
+    CredentialCipher.CredentialException failure =
+        assertThrows(
+            CredentialCipher.CredentialException.class,
+            () -> new CredentialCipher(file).encrypt(TOKEN, TEAM_ID));
+    assertTrue(failure.getMessage().contains("misconfigured"));
+    assertFalse(failure.getMessage().contains(file.toString()));
   }
 
   @Test
-  void rejectsAnUnknownFormatVersion() {
-    CredentialCipher cipher = cipher(key(6));
+  void picksUpAFileCreatedAfterAFailedRead() throws IOException {
+    Path file = dir.resolve("later").resolve("master.key");
+    CredentialCipher later = new CredentialCipher(file);
+    assertThrows(CredentialCipher.CredentialException.class, later::checkKey);
+    MasterKey.create(file, "created-later-key");
+    later.checkKey();
+    assertEquals(TOKEN, later.decrypt(later.encrypt(TOKEN, TEAM_ID), TEAM_ID));
+  }
+
+  @Test
+  void rejectsTheOldFormatAndUnknownVersions() {
     byte[] stored = cipher.encrypt(TOKEN, TEAM_ID);
-    stored[0] = 99;
-    assertThrows(CredentialCipher.CredentialException.class, () -> cipher.decrypt(stored, TEAM_ID));
+    for (byte version : new byte[] {1, 99}) {
+      byte[] changed = stored.clone();
+      changed[0] = version;
+      assertThrows(
+          CredentialCipher.CredentialException.class, () -> cipher.decrypt(changed, TEAM_ID));
+    }
   }
 
   @Test
   void rejectsTruncatedOrMissingCiphertext() {
-    CredentialCipher cipher = cipher(key(7));
     assertThrows(CredentialCipher.CredentialException.class, () -> cipher.decrypt(null, TEAM_ID));
     assertThrows(
         CredentialCipher.CredentialException.class, () -> cipher.decrypt(new byte[3], TEAM_ID));
@@ -117,6 +188,6 @@ class CredentialCipherTest {
 
   @Test
   void checkKeyReportsAWorkingKey() {
-    cipher(key(8)).checkKey();
+    cipher.checkKey();
   }
 }

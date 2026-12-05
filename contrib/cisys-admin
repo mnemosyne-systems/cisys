@@ -1,0 +1,4 @@
+#!/bin/sh
+# Runs cisys-admin from a built cisys (mvn compile or mvn package).
+root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+exec java -cp "$root/target/classes:$root/target/quarkus-app/app/*" ai.mnemosyne.cisys.CisysAdmin "$@"

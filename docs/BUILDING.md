@@ -138,23 +138,31 @@ If you prefer not to use Compose, run PostgreSQL and Keycloak yourself and point
 | `DB_USER`           | `cisys`                                  | Database user                                        |
 | `DB_PASSWORD`       | `cisys`                                  | Database password                                    |
 | `CISYS_GIT_*`       | not set                                  | Read-only Git provider tokens referenced by an admin-only project credential or per-build reference |
-| `CISYS_SECRET_KEY`  | not set                                  | Base64-encoded 32-byte key for encrypted team Git tokens |
+| `CISYS_MASTER_KEY_FILE` | `~/.cisys/master.key`                | Master key file for encrypted team Git tokens and webhook secrets |
 | `CISYS_GIT_ALLOWED_HOSTS` | `github.com,gitlab.com`            | HTTPS hosts that may be cloned                       |
 | `CISYS_GIT_ALLOWED_PORTS` | `443`                              | Ports that may be used; keep `443` in the list       |
 | `CISYS_GIT_ALLOWED_NETWORKS` | not set                        | Private CIDR ranges that may be fetched, for a local server |
 | `CISYS_GIT_INSECURE_TLS_HOSTS` | not set                     | Hosts whose self-signed certificate is accepted      |
 
-Team tokens are bound to their team id with AES-256-GCM authenticated encryption. Changing `CISYS_SECRET_KEY` makes existing stored tokens unusable, so they must be re-entered. A public project never uses its team's token.
+Team tokens are bound to their team id, and webhook secrets to their project id, with AES-256-GCM authenticated encryption. A public project never uses its team's token.
 
 The runner executes repository-controlled code. Read the **Builds** chapter of the manual and [SECURITY.md](SECURITY.md) before using it.
 
-`CISYS_SECRET_KEY` must decode from base64 to exactly 32 bytes. Generate one with:
+### Master key
+
+The encryption key is derived from a master key file, as in pgmoneta. Create it once, as the user that runs cisys and not as root, after `mvn compile` or `mvn package`:
 
 ```bash
-openssl rand -base64 32
+contrib/cisys-admin master-key -g
 ```
 
-Keep the key outside the repository and stable across restarts. The application still starts when it is missing, but team-token writes return `503`. If it changes, existing encrypted tokens cannot be decrypted and must be re-entered. There is no key-rotation support.
+This writes `~/.cisys/master.key` with a random 64-character key; the directory gets mode `0700` and the file `0600`. Instead of `-g`, set `CISYS_MASTER_KEY` to choose the key (at least 8 characters), or leave both out to be prompted. `CISYS_MASTER_KEY_FILE` changes the path for both the command and the server. An existing file is never replaced.
+
+The file holds the base64 key and a base64 random salt; the AES-256 key is derived from them with PBKDF2-HMAC-SHA256 and 600,000 iterations when the first token or secret is used, then cached. The server refuses the file if it or its directory is accessible to group or others.
+
+The application still starts without the file, but team-token writes return `503` and webhooks cannot be added or rotated; a file created later is used without a restart. Keep the file out of the repository and back it up: if it is lost or replaced, stored team tokens must be re-entered and webhook secrets rotated. There is no key-rotation support.
+
+When upgrading from `CISYS_SECRET_KEY`, create the master key file and keep `CISYS_SECRET_KEY` set. At startup cisys re-encrypts the stored team tokens and webhook secrets with the master key; the webhook secrets stay the same, so receivers need no change. Remove `CISYS_SECRET_KEY` once the startup log no longer warns about stored credentials.
 
 ### Running the built frontend on another origin
 

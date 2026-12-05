@@ -12,13 +12,11 @@ import io.quarkus.test.junit.QuarkusTestProfile;
 import java.util.Map;
 import java.util.Set;
 
-/**
- * Starts the application without an encryption key, as a deployment that has not configured one.
- */
+/** Starts the application without a master key file, as a deployment that has not created one. */
 public class NoSecretKeyProfile implements QuarkusTestProfile {
   @Override
   public Map<String, String> getConfigOverrides() {
-    return Map.of("cisys.secret-key", "");
+    return Map.of("cisys.master-key-file", "target/no-master-key/master.key");
   }
 
   @Override

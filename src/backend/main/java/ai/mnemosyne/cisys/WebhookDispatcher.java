@@ -41,7 +41,7 @@ public class WebhookDispatcher {
   static final Duration FIRST_RETRY = Duration.ofSeconds(30);
   static final int PARALLEL = 4;
   static final String UNREADABLE_SECRET =
-      "The webhook secret cannot be decrypted; check CISYS_SECRET_KEY";
+      "The webhook secret cannot be decrypted; check the master key";
 
   /** Twice the slowest batch, where each round of {@link #PARALLEL} sends ends by its deadline. */
   static final Duration LEASE =

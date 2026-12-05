@@ -57,6 +57,21 @@ the project. Only admins set the project `credentialRef`; team LEADs and admins 
 team's encrypted repository token.
 The full endpoint mapping is in `docs/SECURITY.md`.
 
+## Master key
+
+Team repository tokens and webhook signing secrets are stored encrypted. The key is derived from a master key file, `~/.cisys/master.key`, which cisys never creates itself. Create it once as the user that runs cisys, not as root:
+
+```sh
+contrib/cisys-admin master-key -g
+```
+
+* `-g` generates a random 64-character key. Without it the key is read from `CISYS_MASTER_KEY`, or you are prompted. A key must have at least 8 characters.
+* The directory is created with mode `0700` and the file with `0600`. cisys refuses the file if it or its directory is accessible to group or others.
+* An existing file is never replaced. Set `CISYS_MASTER_KEY_FILE` to use another path, for both the command and the server.
+* The file holds the key and a random salt in base64. cisys derives the AES-256 key with PBKDF2-HMAC-SHA256 and 600,000 iterations the first time it is needed and keeps it in memory.
+
+cisys starts without the file, but team tokens cannot be saved (`503`) and webhooks cannot be added or rotated until it exists; it is picked up without a restart. Back the file up and keep it private. If it is lost or replaced, re-enter the team tokens and rotate the webhook secrets. When upgrading from `CISYS_SECRET_KEY`, create the file and keep `CISYS_SECRET_KEY` set until cisys has restarted once: it re-encrypts the stored tokens and webhook secrets with the master key at startup, and webhook secrets do not change.
+
 ## Audit log
 
 Administrative, ownership, security-sensitive and privileged build actions are recorded with their actor and target. Only admins can read the **Audit** page and the `/api/audit` API. Password resets are recorded, but passwords, tokens, secrets, request bodies, build logs and image data never are. See the **Audit log** chapter for the event catalog, outcomes, retention and the limits of the audit guarantee.

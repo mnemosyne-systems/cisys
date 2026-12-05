@@ -12,6 +12,13 @@ Start the support services from the repository root
 make platform-start
 ```
 
+create the master key once, after the first build, for team tokens and webhooks
+
+```sh
+mvn -q compile
+contrib/cisys-admin master-key -g
+```
+
 then the application stack
 
 ```sh

@@ -217,14 +217,26 @@ Pull request and merge request builds are a separate, admin-only global switch, 
 
 ### Git credentials
 
-For private repositories, an administrator may reference an environment variable, while a team LEAD or administrator may store one encrypted token on the team. Stored tokens use AES-256-GCM, with `CISYS_SECRET_KEY` and the team id as additional authenticated data; the token is write-only and is validated with `ls-remote` through the repository URL validator, host allowlist and resolver when a private validation project is supplied. Never place secrets in workflow files or build output; each build stores its workflow file. The token is never returned, logged, put in a build row, Dockerfile or public page. A stored token that cannot be decrypted fails closed.
+For private repositories, an administrator may reference an environment variable, while a team LEAD or administrator may store one encrypted token on the team. Stored tokens use AES-256-GCM, with a key derived from the master key file and the team id as additional authenticated data; the token is write-only and is validated with `ls-remote` through the repository URL validator, host allowlist and resolver when a private validation project is supplied. Never place secrets in workflow files or build output; each build stores its workflow file. The token is never returned, logged, put in a build row, Dockerfile or public page. A stored token that cannot be decrypted fails closed.
 
 * The project environment-variable reference is set by an admin through the project update endpoint. The variable name must match `CISYS_GIT_[A-Z0-9_]{1,80}`.
-* A team token is set or cleared at `PUT` or `DELETE /api/teams/{id}/token`. The token must be non-blank and at most 4096 characters, and authorization is checked before the encryption configuration, so an unauthorized caller never learns whether `CISYS_SECRET_KEY` is set. The response contains only whether it is set and its update metadata; the token itself is never returned.
+* A team token is set or cleared at `PUT` or `DELETE /api/teams/{id}/token`. The token must be non-blank and at most 4096 characters, and authorization is checked before the encryption configuration, so an unauthorized caller never learns whether the master key is configured. The response contains only whether it is set and its update metadata; the token itself is never returned.
 * Credential resolution is: administrator-supplied per-build reference, the project's team token, then the project's environment-variable reference. Pull request builds never receive a credential. Only private projects resolve a credential: a public project never uses its team's token, and making one public clears its environment-variable reference.
 * Branch discovery, the poller's mirror fetch, automatic builds and manual builds use the resolved project credential. Without one, a private project keeps showing only branches and commits that already have builds. The token is read when the build runs and is never stored in a build row.
 * A build queued with the `@team-secret:<teamId>` sentinel remains bound to the repository URL and team captured when it was queued; if either changes, the build fails closed rather than using another team's token. A build queued without a credential reference resolves the project's current team token while its repository URL still matches the one it was queued with, so a team change can supply a different token to that build.
-* A missing `CISYS_SECRET_KEY` makes team-token writes return `503`; a changed key makes existing stored tokens unusable until they are re-entered. There is no key rotation support.
+* A missing or unsafe master key file makes team-token writes return `503`; a changed file makes existing stored tokens unusable until they are re-entered. There is no key rotation support. See **Master key** below.
+
+### Master key
+
+Team tokens and webhook signing secrets are encrypted with an AES-256 key derived from the master key file, `~/.cisys/master.key` by default (`CISYS_MASTER_KEY_FILE`).
+
+* `cisys-admin master-key` creates the file, as pgmoneta-admin does. It refuses to run as root, takes the key from `-g` (64 random characters), `CISYS_MASTER_KEY` or a prompt, requires at least 8 characters, creates the directory with mode `0700` and the file with `0600`, and never replaces an existing file. The key is never printed.
+* The file holds the base64 key on line 1 and a base64 16-byte random salt on line 2. The AES key is derived with PBKDF2-HMAC-SHA256 and 600,000 iterations, once per process, and cached in memory.
+* The server refuses the file, and the directory holding it, when either has any group or other permission bit set, or is not on a file system with POSIX permissions. The reason is logged with the path; API callers only see that encryption is misconfigured.
+* The file is read on first use, so a missing or invalid file never stops the server. Until it is fixed, team-token writes return `503`, webhooks cannot be added or rotated, and webhook deliveries fail with an error.
+* The key file is stored in plain base64: protect it like a password and keep a backup. Anyone who can read it can decrypt the stored tokens and webhook secrets in a database dump.
+* Values encrypted with the former `CISYS_SECRET_KEY` (format version 1) are read with that key while it is set, and at startup are re-encrypted with the master key; the plaintext, such as a webhook signing secret, is kept. A row changed during the migration is left alone. Without `CISYS_SECRET_KEY` they are rejected.
+* `cisys-admin master-key` writes and syncs a private temporary file in the same directory and publishes it with a hard link, so an interrupted run leaves no partial `master.key`.
 
 ## Public access limits
 
