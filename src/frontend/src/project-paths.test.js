@@ -89,6 +89,7 @@ describe("project-paths", () => {
     expect(projectSettingsFromPath("/settings/settings")).toBeNull();
     expect(projectBuildFromPath("/home/main/build/1")).toBeNull();
     expect(projectNameFromPath("/audit")).toBeNull();
+    expect(projectNameFromPath("/queue")).toBeNull();
   });
 
   it("reads only the commits tab from the query string", () => {

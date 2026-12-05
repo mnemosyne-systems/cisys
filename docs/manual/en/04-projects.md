@@ -34,7 +34,7 @@ Private projects use the same page once you sign in as a direct member of the pr
 
 Leads and admins can create projects. Enter
 
-* **Name**: up to 100 letters, digits, `.`, `_` and `-`, starting with a letter or digit, for example `my-project`. The name is the project's URL, `/<name>/`. `manual`, `articles`, `home`, `images`, `users`, `reports`, `settings`, `profile` and `audit` are reserved for the application's own pages
+* **Name**: up to 100 letters, digits, `.`, `_` and `-`, starting with a letter or digit, for example `my-project`. The name is the project's URL, `/<name>/`. `manual`, `articles`, `home`, `images`, `users`, `reports`, `settings`, `profile`, `audit` and `queue` are reserved for the application's own pages
 * **Repository URL**: an HTTPS URL without embedded credentials, up to 2048 characters
 * **Private**: whether the project is private
 * **Team**: optional. The project is attached to a reusable team, and the creator must be a `LEAD` of that team unless they are an administrator

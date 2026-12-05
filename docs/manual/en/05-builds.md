@@ -38,6 +38,10 @@ On restart, interrupted `RUNNING` builds become `FAILED`, or `CANCELLED` when a 
 
 Admins, the project's creator and whoever started a build can cancel it while it is `QUEUED` or `RUNNING` with the cancel button on its build page. A queued build becomes `CANCELLED` at once and never runs. For a running build, the runner stops the fetch or the image build within about a second, forcibly after ten more seconds, removes the image and records `CANCELLED` with `Build cancelled` at the end of the log. A cancellation that arrives while the build is finishing still wins. Cancelling a finished build returns HTTP 409.
 
+## Build queue
+
+Admins see every running and queued build of all projects under **Queue**: the position in the claim order, the project, who requested it, and how long it has waited or run. The page refreshes every five seconds. **Cancel** cancels one build like its build page does. **Cancel all queued for project** cancels that project's queued builds in one step and leaves its running build alone; each cancelled build is recorded as its own `build.cancel` audit event with `bulk` set.
+
 ## Re-run a build
 
 Project members and admins can run a finished build again with the re-run button on its build page. The new build is a manual build of the same branch and commit, with the project's current resolved credential, and the page opens it. The rerun snapshots the credential like a new build: the team's stored token when one is set, otherwise the environment reference. The branch's newer commits are not built. Re-running returns HTTP 409 for a build that is still queued or running, a pull request build, a build that never recorded a commit, and a build of a repository URL the project no longer uses. When the commit is no longer reachable on the branch, the new build fails at checkout.

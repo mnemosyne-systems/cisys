@@ -320,7 +320,15 @@ class ProjectResourceTest {
   void rejectsTheReservedNames() {
     for (String name :
         new String[] {
-          "manual", "Manual", "MANUAL", "articles", "Articles", "settings", "Images", "audit"
+          "manual",
+          "Manual",
+          "MANUAL",
+          "articles",
+          "Articles",
+          "settings",
+          "Images",
+          "audit",
+          "queue"
         }) {
       given()
           .contentType("application/json")

@@ -101,11 +101,12 @@ public class ProjectResource {
           "reports",
           "settings",
           "profile",
-          "audit");
+          "audit",
+          "queue");
 
   static final String RESERVED_RULE =
-      "The project names manual, articles, home, images, users, reports, settings, profile and"
-          + " audit are reserved";
+      "The project names manual, articles, home, images, users, reports, settings, profile,"
+          + " audit and queue are reserved";
 
   /** A project to create. */
   public record CreateProject(

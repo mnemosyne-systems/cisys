@@ -20,6 +20,7 @@
     "users": "Users",
     "teams": "Teams",
     "audit": "Audit",
+    "queue": "Queue",
     "reports": "Reports",
     "settings": "Settings",
     "toggleDarkMode": "Toggle dark mode",

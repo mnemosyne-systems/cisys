@@ -360,6 +360,29 @@ public class BuildRunner {
         });
   }
 
+  /** Cancels the project's queued builds that {@code allowed} accepts, in one locked step. */
+  List<Build> cancelQueued(Long projectId, java.util.function.Predicate<Build> allowed) {
+    return QuarkusTransaction.requiringNew()
+        .call(() -> {
+          lockQueue();
+          Instant now = Instant.now();
+          List<Build> cancelled = new ArrayList<>();
+          for (Build b :
+              Build.<Build>list(
+                  "projectId = ?1 and status = ?2 order by requestedAt, id",
+                  projectId,
+                  Build.Status.QUEUED)) {
+            if (allowed.test(b)) {
+              b.status = Build.Status.CANCELLED;
+              b.finishedAt = now;
+              b.cancelRequested = true;
+              cancelled.add(b);
+            }
+          }
+          return cancelled;
+        });
+  }
+
   /** Stops this runner's builds whose cancellation was requested through the API. */
   void stopCancelled() {
     if (running.isEmpty()) {
