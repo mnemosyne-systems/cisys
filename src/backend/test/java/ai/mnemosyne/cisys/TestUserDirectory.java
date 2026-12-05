@@ -26,18 +26,37 @@ import java.util.concurrent.ConcurrentHashMap;
 public class TestUserDirectory implements UserDirectory {
   static final Map<String, User> USERS = new ConcurrentHashMap<>();
   static final Map<String, String> ROLES_BY_ID = new ConcurrentHashMap<>();
+  static final Map<String, String> EFFECTIVE_ROLES_BY_ID = new ConcurrentHashMap<>();
   static final Map<String, String> PASSWORDS = new ConcurrentHashMap<>();
+  static volatile boolean unavailable;
 
   static void reset() {
     USERS.clear();
     ROLES_BY_ID.clear();
+    EFFECTIVE_ROLES_BY_ID.clear();
     PASSWORDS.clear();
+    unavailable = false;
   }
 
   static void add(String id, String username, String role) {
-    USERS.put(id, new User(id, username, null, null, null, true));
+    add(id, username, null, role, true);
+  }
+
+  static void add(String id, String username, String email, String role, boolean enabled) {
+    USERS.put(id, new User(id, username, email, null, null, enabled));
     if (role != null) {
       ROLES_BY_ID.put(id, role);
+    } else {
+      ROLES_BY_ID.remove(id);
+    }
+    EFFECTIVE_ROLES_BY_ID.remove(id);
+  }
+
+  static void setEffectiveRole(String id, String role) {
+    if (role != null) {
+      EFFECTIVE_ROLES_BY_ID.put(id, role);
+    } else {
+      EFFECTIVE_ROLES_BY_ID.remove(id);
     }
   }
 
@@ -61,17 +80,35 @@ public class TestUserDirectory implements UserDirectory {
 
   @Override
   public Optional<User> find(String id) {
+    if (unavailable) {
+      throw new UnavailableException("Keycloak is unavailable");
+    }
     return Optional.ofNullable(USERS.get(id));
   }
 
   @Override
   public List<User> inRole(String role) {
+    if (unavailable) {
+      throw new UnavailableException("Keycloak is unavailable");
+    }
     return USERS.values().stream().filter(u -> role.equals(ROLES_BY_ID.get(u.id()))).toList();
   }
 
   @Override
   public String role(String id) {
+    if (unavailable) {
+      throw new UnavailableException("Keycloak is unavailable");
+    }
     return ROLES_BY_ID.get(id);
+  }
+
+  @Override
+  public String effectiveRole(String id) {
+    if (unavailable) {
+      throw new UnavailableException("Keycloak is unavailable");
+    }
+    String effective = EFFECTIVE_ROLES_BY_ID.get(id);
+    return effective != null ? effective : ROLES_BY_ID.get(id);
   }
 
   @Override
@@ -108,5 +145,6 @@ public class TestUserDirectory implements UserDirectory {
   public void delete(String id) {
     USERS.remove(id);
     ROLES_BY_ID.remove(id);
+    EFFECTIVE_ROLES_BY_ID.remove(id);
   }
 }

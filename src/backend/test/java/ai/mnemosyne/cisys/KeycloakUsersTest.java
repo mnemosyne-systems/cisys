@@ -28,6 +28,8 @@ class KeycloakUsersTest {
   private int tokenStatus = 200;
   private String listResponse = "[{\"id\":\"sub-123\",\"username\":\"ahmed\"}]";
   private String userResponse = "{\"id\":\"sub-123\",\"username\":\"ahmed\"}";
+  private String directRolesResponse = "[]";
+  private String compositeRolesResponse = "[]";
 
   @BeforeEach
   void start() throws IOException {
@@ -59,6 +61,24 @@ class KeycloakUsersTest {
           if (path.equals("/admin/realms/cisys/users/sub-123")) {
             lastPath = path;
             byte[] b = userResponse.getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(200, b.length);
+            try (OutputStream out = exchange.getResponseBody()) {
+              out.write(b);
+            }
+            return;
+          }
+          if (path.equals("/admin/realms/cisys/users/sub-123/role-mappings/realm")) {
+            lastPath = path;
+            byte[] b = directRolesResponse.getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(200, b.length);
+            try (OutputStream out = exchange.getResponseBody()) {
+              out.write(b);
+            }
+            return;
+          }
+          if (path.equals("/admin/realms/cisys/users/sub-123/role-mappings/realm/composite")) {
+            lastPath = path;
+            byte[] b = compositeRolesResponse.getBytes(StandardCharsets.UTF_8);
             exchange.sendResponseHeaders(200, b.length);
             try (OutputStream out = exchange.getResponseBody()) {
               out.write(b);
@@ -110,6 +130,20 @@ class KeycloakUsersTest {
   @Test
   void unknownSubjectResolvesToUnknown() {
     assertEquals("unknown", users().usernameOf("no-such-subject"));
+  }
+
+  @Test
+  void effectiveRoleResolvesHighestGroupInheritedRoleFromCompositeEndpoint() {
+    directRolesResponse = "[{\"name\":\"default-roles-cisys\"}]";
+    compositeRolesResponse =
+        "[{\"name\":\"default-roles-cisys\"},{\"name\":\"member\"},{\"name\":\"lead\"}]";
+    KeycloakUsers directory = users();
+
+    assertNull(directory.role("sub-123"));
+    assertEquals("/admin/realms/cisys/users/sub-123/role-mappings/realm", lastPath);
+
+    assertEquals("lead", directory.effectiveRole("sub-123"));
+    assertEquals("/admin/realms/cisys/users/sub-123/role-mappings/realm/composite", lastPath);
   }
 
   @Test

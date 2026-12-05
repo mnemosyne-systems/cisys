@@ -71,12 +71,41 @@ class SchemaUpgradeTest {
         assertTrue(columnExists(upgraded, "project", "teamid"), "the upgrade adds project.teamid");
         assertEquals(1, columnCount(upgraded, "project", "teamid"), "teamid is declared once");
         assertEquals(1, teamForeignKeyCount(upgraded), "project.teamid has exactly one FK to team");
+        assertTrue(
+            tableExists(upgraded, "notificationpreference"),
+            "the upgrade adds notificationpreference");
+        assertTrue(
+            columnExists(upgraded, "notificationpreference", "buildcomments"),
+            "the upgrade adds notificationpreference.buildcomments");
+        assertTrue(
+            columnExists(upgraded, "notificationpreference", "otherbuilds"),
+            "the upgrade adds notificationpreference.otherbuilds");
+        assertTrue(
+            tableExists(upgraded, "notificationdelivery"), "the upgrade adds notificationdelivery");
+        assertTrue(
+            columnExists(upgraded, "notificationdelivery", "commentid"),
+            "the upgrade adds notificationdelivery.commentid");
 
         // A second run is what every later deployment does; it must change nothing.
         run(upgraded, CURRENT_SCHEMA);
         assertEquals(
             1, columnCount(upgraded, "project", "teamid"), "teamid is still declared once");
         assertEquals(1, teamForeignKeyCount(upgraded), "the FK is still declared once");
+        assertTrue(
+            tableExists(upgraded, "notificationpreference"),
+            "notificationpreference survives a second run");
+        assertTrue(
+            columnExists(upgraded, "notificationpreference", "buildcomments"),
+            "notificationpreference.buildcomments survives a second run");
+        assertTrue(
+            columnExists(upgraded, "notificationpreference", "otherbuilds"),
+            "notificationpreference.otherbuilds survives a second run");
+        assertTrue(
+            tableExists(upgraded, "notificationdelivery"),
+            "notificationdelivery survives a second run");
+        assertTrue(
+            columnExists(upgraded, "notificationdelivery", "commentid"),
+            "notificationdelivery.commentid survives a second run");
       }
     } finally {
       try (Connection server = connectTo("postgres");
@@ -107,6 +136,19 @@ class SchemaUpgradeTest {
   private static boolean columnExists(Connection connection, String table, String column)
       throws SQLException {
     return columnCount(connection, table, column) == 1;
+  }
+
+  private static boolean tableExists(Connection connection, String table) throws SQLException {
+    String sql =
+        "select count(*) from information_schema.tables"
+            + " where table_schema = 'public' and table_name = ?";
+    try (var statement = connection.prepareStatement(sql)) {
+      statement.setString(1, table);
+      try (ResultSet rows = statement.executeQuery()) {
+        rows.next();
+        return rows.getInt(1) == 1;
+      }
+    }
   }
 
   private static int columnCount(Connection connection, String table, String column)

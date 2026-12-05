@@ -62,6 +62,7 @@ public class BuildRunner {
   @Inject ProjectCredentials projectCredentials;
 
   @Inject ProjectCache caches;
+  @Inject NotificationService notifications;
 
   @ConfigProperty(name = "cisys.build.log-max-bytes", defaultValue = "1073741824")
   long logMaxBytes;
@@ -326,6 +327,9 @@ public class BuildRunner {
             Build.Status.CANCELLED);
     if (updated == 1) {
       WebhookService.enqueue(r.id());
+      if (notifications != null) {
+        notifications.enqueueBuildFinished(r.id());
+      }
     }
   }
 
@@ -469,6 +473,9 @@ public class BuildRunner {
             }
             if (!cancelled) {
               WebhookService.enqueue(id, WebhookService.SERVER_RESTART);
+              if (notifications != null) {
+                notifications.enqueueBuildFinished(id, NotificationService.SERVER_RESTART);
+              }
             }
           });
     }

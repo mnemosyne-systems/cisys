@@ -34,7 +34,19 @@
   },
   "profile": {
     "title": "Profile",
-    "signedInAs": "Signed in as {{username}}"
+    "signedInAs": "Signed in as {{username}}",
+    "notificationsTitle": "Email notifications",
+    "notificationsDescription": "Choose which build events send you an email.",
+    "notificationsLoading": "Loading notification preferences…",
+    "notificationsMyBuildsLabel": "My builds",
+    "notificationsMyBuilds": "Email me when a build I started passes or fails",
+    "notificationsBuildCommentsLabel": "Build comments",
+    "notificationsBuildComments": "Email me when someone comments on a build I started or commented on",
+    "notificationsOtherBuildsLabel": "Other builds in my projects",
+    "notificationsOtherBuilds": "Email me when any other build in my projects passes or fails",
+    "notificationsSave": "Save notification preferences",
+    "notificationsSaved": "Notification preferences saved.",
+    "notificationsNotConfigured": "Email delivery is not configured on this server. Your preference is saved, but no emails will be sent until an administrator configures SMTP."
   },
   "projects": {
     "title": "Projects",

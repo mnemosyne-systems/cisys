@@ -21,6 +21,7 @@ The Keycloak admin console (<http://localhost:8180/admin>) uses `admin` / `admin
 | Endpoint                                  | Member                    | Lead                 | Admin |
 | :---------------------------------------- | :------------------------ | :------------------- | :---- |
 | `GET /api/session`                        | yes                       | yes                  | yes   |
+| `GET`/`PUT /api/profile/notifications`    | own preferences           | own preferences      | own preferences |
 | `GET /api/projects`                       | public and direct-or-team effective access | public, own and direct-or-team effective access | all |
 | `POST /api/projects`                      | no                        | yes                  | yes   |
 | `GET /api/projects/{id}/builds[/{id}]`    | visible projects          | visible projects     | all   |
@@ -225,6 +226,15 @@ For private repositories, an administrator may reference an environment variable
 * Branch discovery, the poller's mirror fetch, automatic builds and manual builds use the resolved project credential. Without one, a private project keeps showing only branches and commits that already have builds. The token is read when the build runs and is never stored in a build row.
 * A build queued with the `@team-secret:<teamId>` sentinel remains bound to the repository URL and team captured when it was queued; if either changes, the build fails closed rather than using another team's token. A build queued without a credential reference resolves the project's current team token while its repository URL still matches the one it was queued with, so a team change can supply a different token to that build.
 * A missing `CISYS_SECRET_KEY` makes team-token writes return `503`; a changed key makes existing stored tokens unusable until they are re-entered. There is no key rotation support.
+
+### Email notifications
+
+Email notifications are opt-in per user and per area (`myBuilds`, `buildComments` and `otherBuilds`) through `GET` and `PUT /api/profile/notifications` and are off by default. A delivery row is queued only when the email channel is configured and the recipient has opted in for that area, so enabling SMTP later never sends a backlog of historical builds or comments.
+
+* `otherBuilds` queues one row per `PASSED` or `FAILED` build for an opted-in direct or team member of the project, in one query joining `notificationpreference` with `projectmember` and `teammember`. The requester of a manual build is excluded, and queuing makes no Keycloak call. Cancelled builds and pull request queue reconciliation queue nothing.
+* Before every send attempt, the dispatcher re-checks that the recipient still exists and is enabled in Keycloak, still holds a cisys realm role (`member`, `lead` or `admin`), still has the matching preference enabled, and still has access to the project. If any check fails (or a comment was deleted before dispatch), the delivery is marked `SKIPPED` and no email is sent.
+* Emails for private projects include only metadata (project name, build number, branch, status or commenter) and a link to the build when `cisys.public-url` is configured; commit revisions, exit codes, build logs and comment text are omitted.
+* SMTP settings are supplied through environment variables rather than the database: `CISYS_MAIL_FROM`, `CISYS_SMTP_HOST`, `CISYS_SMTP_PORT` (default `587`), `CISYS_SMTP_USERNAME`, `CISYS_SMTP_PASSWORD`, `CISYS_SMTP_START_TLS` (default `REQUIRED`) and `CISYS_SMTP_TIMEOUT` (default `15s`). `CISYS_PUBLIC_URL` (`cisys.public-url`) sets the base URL for build links; it defaults to blank in production, in which case build links are omitted.
 
 ## Public access limits
 

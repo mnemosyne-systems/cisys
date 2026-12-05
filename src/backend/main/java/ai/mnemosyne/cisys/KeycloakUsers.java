@@ -105,6 +105,20 @@ public class KeycloakUsers implements UserDirectory {
   }
 
   @Override
+  public String effectiveRole(String id) {
+    Set<String> names = new HashSet<>();
+    send("GET", "/users/" + encode(id) + "/role-mappings/realm/composite")
+        .forEach(r -> names.add(r.path("name").asString()));
+    String role = null;
+    for (String r : ROLES) {
+      if (names.contains(r)) {
+        role = r;
+      }
+    }
+    return role;
+  }
+
+  @Override
   public String create(User user, String password) {
     ObjectNode body = representation(user, false);
     body.put("enabled", true);

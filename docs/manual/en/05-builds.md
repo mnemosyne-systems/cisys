@@ -109,6 +109,18 @@ The project's creator and admins can **Pin** a build on its build page, and **Un
 
 Members of a project and admins can comment on a build at the bottom of its build page. Only the author can edit a comment, and only while they are still a member of the project; an edited comment is marked **(edited)**. The author, the project's leads and admins can delete a comment. Deleting cannot be undone. Comments are also deleted together with their build. Anyone who can see the build can read its comments, including visitors of a public project who are not signed in.
 
+## Email notifications
+
+Signed-in users can opt in to email notifications on their **Profile** page, separately for each area:
+
+* **My builds** — sends an email when a manual build you started passes or fails (including builds marked failed after a server restart). Cancelled, polled and pull request builds do not send these emails.
+* **Build comments** — sends an email when another user comments on a build you started or previously commented on. Your own comments, edits and deletions do not send emails.
+* **Other builds in my projects** — sends an email when any other build in a project you are a direct or team member of passes or fails, including polled, pull request and builds started by other members. A build you started yourself is left to **My builds**, and cancelled builds never send an email. Admins who are not project or team members do not receive these emails.
+
+All three options are off by default. Emails are sent to the address on the user's Keycloak account. Notification rows are written in the same transaction as the event they describe: if they cannot be written, the build result is saved again on the next retry, and a comment request fails without saving the comment. Before sending, cisys re-checks that the account is enabled, still has a cisys role, still has the preference enabled, and still has access to the project. For private projects, emails contain only metadata (project name, build number, branch, status or commenter) and a link to the build; commit revisions, exit codes, build logs and comment text are omitted. Transient SMTP errors are retried after 30 seconds, 2, 8 and 32 minutes (five attempts in all), and finished delivery records are kept for 30 days or until their build or comment is deleted.
+
+Email delivery is off until an administrator sets both `CISYS_MAIL_FROM` and `CISYS_SMTP_HOST`. Optional settings are `CISYS_SMTP_PORT` (default `587`), `CISYS_SMTP_USERNAME`, `CISYS_SMTP_PASSWORD`, `CISYS_SMTP_START_TLS` (default `REQUIRED`), `CISYS_SMTP_TIMEOUT` (default `15s`), `NOTIFICATIONS_EVERY` (default `5s`) and `CISYS_PUBLIC_URL` (base URL for build links; omitted when blank in production). Additional delivery channels can be added through the `NotificationChannel` SPI.
+
 ## Build retention
 
 Every hour, and a minute after startup, cisys deletes old builds of each project together with their logs. A finished or cancelled, unpinned build is deleted when either

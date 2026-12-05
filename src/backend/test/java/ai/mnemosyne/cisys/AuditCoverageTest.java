@@ -41,7 +41,8 @@ class AuditCoverageTest {
       Set.of(
           "ai.mnemosyne.cisys.BuildCommentResource#create",
           "ai.mnemosyne.cisys.BuildCommentResource#update",
-          "ai.mnemosyne.cisys.BuildCommentResource#delete");
+          "ai.mnemosyne.cisys.BuildCommentResource#delete",
+          "ai.mnemosyne.cisys.NotificationPreferenceResource#update");
 
   @Test
   void everyMutatingEndpointIsAuditedOrAllowlisted() throws Exception {

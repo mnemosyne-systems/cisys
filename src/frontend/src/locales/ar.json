@@ -34,7 +34,19 @@
   },
   "profile": {
     "title": "الملف الشخصي",
-    "signedInAs": "تم تسجيل الدخول باسم {{username}}"
+    "signedInAs": "تم تسجيل الدخول باسم {{username}}",
+    "notificationsTitle": "إشعارات البريد الإلكتروني",
+    "notificationsDescription": "اختر أحداث البناء التي ترسل إليك بريدًا إلكترونيًا.",
+    "notificationsLoading": "جارٍ تحميل تفضيلات الإشعارات…",
+    "notificationsMyBuildsLabel": "عمليات البناء الخاصة بي",
+    "notificationsMyBuilds": "أرسل لي بريدًا إلكترونيًا عند نجاح أو فشل عملية بناء بدأتها",
+    "notificationsBuildCommentsLabel": "تعليقات البناء",
+    "notificationsBuildComments": "أرسل لي بريدًا إلكترونيًا عندما يعلّق شخص ما على عملية بناء بدأتها أو علّقت عليها",
+    "notificationsOtherBuildsLabel": "عمليات البناء الأخرى في مشاريعي",
+    "notificationsOtherBuilds": "أرسل لي بريدًا إلكترونيًا عند نجاح أو فشل أي عملية بناء أخرى في مشاريعي",
+    "notificationsSave": "حفظ تفضيلات الإشعارات",
+    "notificationsSaved": "تم حفظ تفضيلات الإشعارات.",
+    "notificationsNotConfigured": "إرسال البريد الإلكتروني غير مُعدّ على هذا الخادم. يتم حفظ تفضيلك، لكن لن تُرسل أي رسائل حتى يضبط المدير إعدادات SMTP."
   },
   "projects": {
     "title": "المشاريع",

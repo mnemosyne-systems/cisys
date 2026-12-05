@@ -41,15 +41,10 @@ import {
   DropdownMenuContent,
   DropdownMenuItem,
 } from "./components/ui/dropdown-menu";
-import {
-  Card,
-  CardHeader,
-  CardTitle,
-  CardDescription,
-  CardContent,
-} from "./components/ui/card";
+import { Card, CardHeader, CardTitle, CardContent } from "./components/ui/card";
 import AppFooter from "./components/layout/AppFooter";
 import PageHeader from "./components/layout/PageHeader";
+import ProfilePage from "./ProfilePage";
 import ImagesPanel from "./ImagesPanel";
 import SettingsPanel from "./SettingsPanel";
 import UsersPage from "./UsersPage";
@@ -770,17 +765,7 @@ function AppPage() {
           <PublicStats stats={stats} statsError={statsError} />
         </main>
       ) : page === "profile" ? (
-        <main id="profile" className="page-container">
-          <PageHeader title={t("profile.title")} />
-          <Card className="project-card">
-            <CardHeader>
-              <CardTitle>{role}</CardTitle>
-              <CardDescription>
-                {t("profile.signedInAs", { username: user.username })}
-              </CardDescription>
-            </CardHeader>
-          </Card>
-        </main>
+        <ProfilePage api={api} user={user} role={role} />
       ) : page === "images" && user.roles.includes("admin") ? (
         <ImagesPanel api={api} />
       ) : page === "users" && canViewTeams ? (

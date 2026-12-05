@@ -40,6 +40,7 @@ import java.util.Map;
 public class BuildCommentResource {
   @Inject ProjectAccess access;
   @Inject UserDirectory directory;
+  @Inject NotificationService notifications;
 
   /** The text of a comment. */
   public record Input(String body) {}
@@ -57,7 +58,10 @@ public class BuildCommentResource {
       boolean mine,
       boolean canDelete) {}
 
-  /** Adds a comment to the build. */
+  /**
+   * Adds a comment to the build. The comment and its notification rows are written in one
+   * transaction, so a failed enqueue rolls the comment back instead of saving either alone.
+   */
   @POST
   @Transactional
   public Response create(
@@ -70,6 +74,7 @@ public class BuildCommentResource {
     c.body = body(input);
     c.createdAt = Instant.now();
     c.persist();
+    notifications.enqueueBuildComment(c.id);
     return Response.status(201)
         .entity(views(List.of(c), c.authorSubject, true, moderates(p), directory).get(0))
         .build();

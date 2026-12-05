@@ -413,6 +413,8 @@ public class UserResource {
         .run(() -> {
           teamMemberService.removeSubject(id, user.username());
           memberService.removeSubject(id, user.username());
+          NotificationPreference.delete("subject", id);
+          NotificationDelivery.delete("recipientSubject", id);
         });
     directory.delete(id);
     audit.bestEffortSuccess(

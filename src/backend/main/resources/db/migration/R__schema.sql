@@ -602,3 +602,65 @@ CREATE INDEX IF NOT EXISTS webhookdelivery_pending ON webhookdelivery (nextattem
 CREATE INDEX IF NOT EXISTS webhookdelivery_webhook ON webhookdelivery (webhookid, id DESC);
 CREATE INDEX IF NOT EXISTS webhookdelivery_build ON webhookdelivery (buildid);
 CREATE SEQUENCE IF NOT EXISTS webhookdelivery_seq START WITH 1 INCREMENT BY 50;
+
+-- Per-user notification preferences, keyed by Keycloak subject and channel.
+CREATE TABLE IF NOT EXISTS notificationpreference (
+    id bigint NOT NULL,
+    subject character varying(255) NOT NULL,
+    channel character varying(32) NOT NULL,
+    mybuilds boolean NOT NULL DEFAULT false,
+    buildcomments boolean NOT NULL DEFAULT false,
+    otherbuilds boolean NOT NULL DEFAULT false,
+    updatedat timestamp(6) with time zone NOT NULL DEFAULT now(),
+    CONSTRAINT notificationpreference_pkey PRIMARY KEY (id),
+    CONSTRAINT notificationpreference_subject_channel UNIQUE (subject, channel)
+);
+ALTER TABLE notificationpreference ADD COLUMN IF NOT EXISTS buildcomments boolean NOT NULL DEFAULT false;
+ALTER TABLE notificationpreference ADD COLUMN IF NOT EXISTS otherbuilds boolean NOT NULL DEFAULT false;
+CREATE SEQUENCE IF NOT EXISTS notificationpreference_seq START WITH 1 INCREMENT BY 50;
+
+-- Outbox rows for per-user external notifications (email first), written in the same
+-- transaction as the event and sent/retried by NotificationDispatcher.
+-- No email addresses or message bodies are stored here; content and access are resolved at send time.
+CREATE TABLE IF NOT EXISTS notificationdelivery (
+    id bigint NOT NULL,
+    channel character varying(32) NOT NULL,
+    recipientsubject character varying(255) NOT NULL,
+    event character varying(32) NOT NULL,
+    projectid bigint NOT NULL,
+    buildid bigint NOT NULL,
+    commentid bigint,
+    reason character varying(32),
+    status character varying(16) NOT NULL,
+    attempts integer NOT NULL,
+    nextattemptat timestamp(6) with time zone,
+    lastattemptat timestamp(6) with time zone,
+    error character varying(500),
+    createdat timestamp(6) with time zone NOT NULL,
+    CONSTRAINT notificationdelivery_pkey PRIMARY KEY (id),
+    CONSTRAINT notificationdelivery_project FOREIGN KEY (projectid) REFERENCES project (id) ON DELETE CASCADE,
+    CONSTRAINT notificationdelivery_build FOREIGN KEY (buildid) REFERENCES build (id) ON DELETE CASCADE,
+    CONSTRAINT notificationdelivery_comment FOREIGN KEY (commentid) REFERENCES buildcomment (id) ON DELETE CASCADE,
+    CONSTRAINT notificationdelivery_status_check CHECK (status IN ('PENDING', 'DELIVERED', 'SKIPPED', 'FAILED')),
+    CONSTRAINT notificationdelivery_event_check CHECK (event IN ('BUILD_PASSED', 'BUILD_FAILED', 'BUILD_COMMENT'))
+);
+ALTER TABLE notificationdelivery ADD COLUMN IF NOT EXISTS commentid bigint;
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'notificationdelivery_comment') THEN
+        ALTER TABLE notificationdelivery ADD CONSTRAINT notificationdelivery_comment
+            FOREIGN KEY (commentid) REFERENCES buildcomment (id) ON DELETE CASCADE;
+    END IF;
+END $$;
+ALTER TABLE notificationdelivery DROP CONSTRAINT IF EXISTS notificationdelivery_event_check;
+ALTER TABLE notificationdelivery ADD CONSTRAINT notificationdelivery_event_check
+    CHECK (event IN ('BUILD_PASSED', 'BUILD_FAILED', 'BUILD_COMMENT'));
+CREATE INDEX IF NOT EXISTS notificationdelivery_pending
+    ON notificationdelivery (nextattemptat, id) WHERE status = 'PENDING';
+CREATE INDEX IF NOT EXISTS notificationdelivery_build
+    ON notificationdelivery (buildid);
+CREATE INDEX IF NOT EXISTS notificationdelivery_comment
+    ON notificationdelivery (commentid) WHERE commentid IS NOT NULL;
+CREATE INDEX IF NOT EXISTS notificationdelivery_recipient
+    ON notificationdelivery (recipientsubject, id DESC);
+CREATE SEQUENCE IF NOT EXISTS notificationdelivery_seq START WITH 1 INCREMENT BY 50;

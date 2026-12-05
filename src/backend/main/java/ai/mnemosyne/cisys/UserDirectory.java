@@ -66,6 +66,12 @@ public interface UserDirectory {
   /** The user's highest cisys role, or null when it has none. */
   String role(String id);
 
+  /**
+   * The user's highest effective cisys role, including roles inherited through groups or composite
+   * roles, or null when it has none.
+   */
+  String effectiveRole(String id);
+
   /** Creates an enabled user with a temporary password and returns its id. */
   String create(User user, String password);
 
