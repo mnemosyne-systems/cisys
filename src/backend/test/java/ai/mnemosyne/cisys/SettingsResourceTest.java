@@ -585,6 +585,81 @@ class SettingsResourceTest {
     }
   }
 
+  private static final String SCHEDULES = "/api/settings/schedules";
+
+  static void clearSchedules() {
+    QuarkusTransaction.requiringNew()
+        .run(() -> {
+          BuildSchedule.deleteAll();
+          Project.delete("name", "scheduled-settings");
+          Settings s = Settings.findById(1L);
+          if (s != null) {
+            s.schedulesEnabled = false;
+          }
+        });
+  }
+
+  @Test
+  @TestSecurity(user = "lead", roles = "lead")
+  void leadCannotReadOrUpdateScheduledBuilds() {
+    given().get(SCHEDULES).then().statusCode(403);
+    given()
+        .contentType("application/json")
+        .body("{\"enabled\":true}")
+        .put(SCHEDULES)
+        .then()
+        .statusCode(403);
+  }
+
+  @Test
+  @TestSecurity(user = "admin", roles = "admin")
+  void scheduledBuildsAreOffByDefaultAndEnablingSkipsMissedRuns() {
+    java.time.Instant past = java.time.Instant.parse("2020-01-01T02:00:00Z");
+    Long id =
+        QuarkusTransaction.requiringNew()
+            .call(() -> {
+              Project p = new Project();
+              p.name = "scheduled-settings";
+              p.ownerSubject = "owner";
+              p.repositoryUrl = "https://github.com/org/scheduled-settings";
+              p.persist();
+              BuildSchedule b = new BuildSchedule();
+              b.projectId = p.id;
+              b.branch = "main";
+              b.cron = "0 2 * * *";
+              b.timeZone = "UTC";
+              b.nextRunAt = past;
+              b.persist();
+              return b.id;
+            });
+    try {
+      given().get(SCHEDULES).then().statusCode(200).body("enabled", equalTo(false));
+      given()
+          .contentType("application/json")
+          .body("{\"enabled\":true}")
+          .put(SCHEDULES)
+          .then()
+          .statusCode(200)
+          .body("enabled", equalTo(true));
+      given().get(SCHEDULES).then().statusCode(200).body("enabled", equalTo(true));
+      java.time.Instant next =
+          QuarkusTransaction.requiringNew()
+              .call(() -> BuildSchedule.<BuildSchedule>findById(id).nextRunAt);
+      org.junit.jupiter.api.Assertions.assertTrue(
+          next.isAfter(java.time.Instant.now()), "next run moved past now: " + next);
+    } finally {
+      clearSchedules();
+    }
+  }
+
+  @Test
+  @TestSecurity(user = "admin", roles = "admin")
+  void rejectsMissingScheduleSetting() {
+    for (String body : new String[] {"{}", "{\"enabled\":null}"}) {
+      given().contentType("application/json").body(body).put(SCHEDULES).then().statusCode(400);
+    }
+  }
+
   private static final String GENERAL = "/api/settings/general";
 
   @Test

@@ -21,6 +21,7 @@ import BrandingPanel from "./BrandingPanel";
 import GeneralPanel from "./GeneralPanel";
 import PollingPanel from "./PollingPanel";
 import PullRequestPanel from "./PullRequestPanel";
+import SchedulePanel from "./SchedulePanel";
 import ReportsPanel from "./ReportsPanel";
 
 const SECTIONS = {
@@ -283,6 +284,8 @@ export default function SettingsPanel({ api, branding, saveBranding }) {
                 <PollingPanel api={api} />
                 <Separator className="my-6" />
                 <PullRequestPanel api={api} />
+                <Separator className="my-6" />
+                <SchedulePanel api={api} />
                 <Separator className="my-6" />
               </>
             )}

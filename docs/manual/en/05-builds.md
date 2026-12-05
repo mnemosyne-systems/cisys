@@ -65,6 +65,14 @@ Turning automatic builds off deletes every last-seen cursor, so that nothing is 
 
 Repository URLs use the same rules as manual builds (HTTPS, allowed hosts and ports). Automatic builds execute the repository's code in a container on the backend host; enable them only for repositories you trust.
 
+## Scheduled builds
+
+**Scheduled builds** are off by default. An admin turns them on under **Settings** → **Builds**; they work whether or not automatic builds and pull request builds are on. While they are on, project LEADs and admins add schedules on the **Schedules** tab of the project's settings. A schedule names a branch, a standard five-field cron expression (`minute hour day-of-month month day-of-week`, for example `0 2 * * *` for nightly at 02:00) and a time zone (default UTC).
+
+Turning scheduled builds off keeps every schedule but queues nothing, hides the **Schedules** tab, and refuses new or changed schedules; removing one still works. Turning them back on moves each schedule to its next time from then, so nothing runs for the times that passed while they were off.
+
+When a schedule is due, cisys fetches the project's mirror and queues the branch's current tip; the build page shows **Schedule** as the trigger. Scheduled builds always run, even when the commit was already built, so a nightly build can catch flaky or time-dependent failures. A run is skipped when the previous scheduled build of the same branch is still queued or running, when the branch does not exist, or when its tip has no workflow file. A full build queue or a failed fetch retries the run on the next check, every 30 seconds by default (`cisys.schedule.tick`). After downtime a missed schedule runs once, not once per missed time. A project can have up to 20 schedules.
+
 ## Pull request builds
 
 **Pull request builds** are a separate, admin-only global setting under **Settings** → **Builds**, next to **Automatic builds**. They are off by default and support GitHub pull requests (`refs/pull/N/head`) and GitLab merge requests (`refs/merge-requests/N/head`) on `github.com` and `gitlab.com`. Merge refs are never used, and no provider API or webhook is involved: discovery uses the same Git access as automatic builds. Fork pull requests are not supported in 0.1.0: their heads are never fetched into the project's mirror. A fork commit that a same-repository branch already reaches is treated like any other commit.

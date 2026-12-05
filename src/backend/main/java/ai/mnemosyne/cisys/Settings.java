@@ -92,6 +92,10 @@ public class Settings extends PanacheEntityBase {
   @Column(nullable = false)
   public boolean pullRequestsEnabled = false;
 
+  /** Whether project build schedules run. Off by default. */
+  @Column(nullable = false)
+  public boolean schedulesEnabled = false;
+
   /**
    * Whether manual builds, re-runs included, fetch into the project's repository mirror and check
    * out from it, like poll builds, instead of cloning from the repository. Off by default.

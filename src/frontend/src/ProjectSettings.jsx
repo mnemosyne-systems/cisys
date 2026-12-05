@@ -22,6 +22,8 @@ import {
 import PageHeader from "./components/layout/PageHeader";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "./components/ui/tabs";
 import ProjectMembers from "./ProjectMembers";
+import ProjectSchedules from "./ProjectSchedules";
+import { diffSchedules, toDraft as toScheduleDraft } from "./schedule-diff";
 import { diffMembers, toMap } from "./member-diff";
 import { badgeMarkdown } from "./build-format";
 import WebhooksPanel from "./WebhooksPanel";
@@ -79,6 +81,12 @@ export default function ProjectSettings({
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
   const [badgeCopied, setBadgeCopied] = useState(false);
+  const [originalSchedules, setOriginalSchedules] = useState(null);
+  const [draftSchedules, setDraftSchedules] = useState(null);
+  const [scheduleLoadError, setScheduleLoadError] = useState("");
+  // Null until the first load; the Schedules tab only exists while scheduled builds are on.
+  const [schedulesEnabled, setSchedulesEnabled] = useState(null);
+  const [branches, setBranches] = useState(null);
 
   // Team data loads lazily, the first time the Team tab is opened.
   // `reloadMembers` re-triggers it after a load failure (e.g. bad connection).
@@ -169,6 +177,42 @@ export default function ProjectSettings({
     };
   }, [tab, api, users]);
 
+  // Schedules load with the page, so the tab can be hidden while scheduled builds are off.
+  // Branch suggestions load the first time the Schedules tab is opened.
+  useEffect(() => {
+    if (originalSchedules !== null || scheduleLoadError) return;
+    let active = true;
+    api(`/projects/${project.id}/schedules`)
+      .then((data) => {
+        if (!active) return;
+        const list = Array.isArray(data?.schedules) ? data.schedules : [];
+        setSchedulesEnabled(!!data?.enabled);
+        setOriginalSchedules(list);
+        setDraftSchedules(toScheduleDraft(list));
+      })
+      .catch((e) => {
+        if (active)
+          setScheduleLoadError(e?.message || "Unable to load the schedules.");
+      });
+    return () => {
+      active = false;
+    };
+  }, [api, project.id, originalSchedules, scheduleLoadError]);
+
+  useEffect(() => {
+    if (tab !== "schedules" || branches !== null) return;
+    let active = true;
+    api(`/project-pages/${encodeURIComponent(repoSnapshot.name)}/branches`)
+      .then((data) => {
+        if (active)
+          setBranches(Array.isArray(data?.branches) ? data.branches : []);
+      })
+      .catch(() => active && setBranches([]));
+    return () => {
+      active = false;
+    };
+  }, [tab, api, repoSnapshot.name, branches]);
+
   const repoDirty =
     name !== repoSnapshot.name ||
     url !== repoSnapshot.url ||
@@ -185,7 +229,13 @@ export default function ProjectSettings({
     ? diffWebhooks(originalHooks, draftHooks)
     : null;
   const hooksDirty = hookPlan?.changed ?? false;
-  const dirty = repoDirty || teamDirty || membersDirty || hooksDirty;
+  const schedulePlan =
+    originalSchedules && draftSchedules
+      ? diffSchedules(originalSchedules, draftSchedules)
+      : null;
+  const schedulesDirty = schedulePlan?.changed ?? false;
+  const dirty =
+    repoDirty || teamDirty || membersDirty || hooksDirty || schedulesDirty;
 
   // Warn before accidentally leaving with unsaved changes.
   const dirtyRef = React.useRef(dirty);
@@ -366,12 +416,87 @@ export default function ProjectSettings({
     }
   }
 
+  /**
+   * Applies the schedule plan: deletes first, so a full project can swap a schedule in one save,
+   * then updates, then creates. Each request that succeeds updates the baseline and the draft right
+   * away, so neither a failed request nor a failed refresh makes the next save repeat it.
+   */
+  async function saveSchedules(plan) {
+    let baseline = [...(originalSchedules ?? [])];
+    const created = new Map();
+    const ops = [
+      ...plan.deletes.map((id) => async () => {
+        await api(`/projects/${project.id}/schedules/${id}`, {
+          method: "DELETE",
+        });
+        baseline = baseline.filter((s) => s.id !== id);
+      }),
+      ...plan.updates.map(({ id, ...s }) => async () => {
+        const saved = await api(`/projects/${project.id}/schedules/${id}`, {
+          method: "PUT",
+          body: JSON.stringify(s),
+        });
+        baseline = baseline.map((b) =>
+          b.id === id ? (saved?.id != null ? saved : { ...b, ...s }) : b,
+        );
+      }),
+      ...plan.creates.map(({ key, ...s }) => async () => {
+        const saved = await api(`/projects/${project.id}/schedules`, {
+          method: "POST",
+          body: JSON.stringify(s),
+        });
+        if (saved?.id != null) {
+          created.set(key, saved);
+          baseline = [...baseline, saved];
+        }
+      }),
+    ];
+    let failure = null;
+    for (const op of ops) {
+      try {
+        await op();
+      } catch (e) {
+        failure = e;
+        break;
+      }
+    }
+    setOriginalSchedules(baseline);
+    if (created.size > 0) {
+      setDraftSchedules((rows) =>
+        rows.map((r) =>
+          created.has(r.key)
+            ? {
+                ...r,
+                id: created.get(r.key).id,
+                nextRunAt: created.get(r.key).nextRunAt,
+              }
+            : r,
+        ),
+      );
+    }
+    try {
+      const fresh = await api(`/projects/${project.id}/schedules`);
+      const list = Array.isArray(fresh?.schedules) ? fresh.schedules : [];
+      setOriginalSchedules(list);
+      if (!failure) setDraftSchedules(toScheduleDraft(list));
+    } catch {
+      // The applied changes are already the baseline.
+    }
+    if (failure) setError(failure.message || "Unable to save the schedules.");
+    else setSuccess("Schedules saved.");
+  }
+
   async function submit(event) {
     event?.preventDefault();
     if (busy || !dirty) return;
     setBusy(true);
     setError("");
     setSuccess("");
+    if (tab === "schedules") {
+      if (schedulePlan) await saveSchedules(schedulePlan);
+      setBusy(false);
+      return;
+    }
     if (tab === "general") {
       let committed = null;
       try {
@@ -473,6 +598,12 @@ export default function ProjectSettings({
       setError("");
       return;
     }
+    if (tab === "schedules") {
+      if (originalSchedules)
+        setDraftSchedules(toScheduleDraft(originalSchedules));
+      setError("");
+      return;
+    }
     if (originalMembers) setDraftMembers(toMap(originalMembers));
     setError("");
   }
@@ -484,7 +615,9 @@ export default function ProjectSettings({
         ? membersDirty
         : tab === "webhooks"
           ? hooksDirty
-          : false;
+          : tab === "schedules"
+            ? schedulesDirty
+            : false;
 
   return (
     <main className="page-container">
@@ -534,6 +667,9 @@ export default function ProjectSettings({
           <TabsTrigger value="general">General</TabsTrigger>
           <TabsTrigger value="team">{t("projects.team")}</TabsTrigger>
           <TabsTrigger value="webhooks">{t("webhooks.tab")}</TabsTrigger>
+          {schedulesEnabled && (
+            <TabsTrigger value="schedules">Schedules</TabsTrigger>
+          )}
         </TabsList>
         <TabsContent
           value="general"
@@ -704,6 +840,25 @@ export default function ProjectSettings({
             busy={busy}
           />
         </TabsContent>
+        {schedulesEnabled && (
+          <TabsContent
+            value="schedules"
+            forceMount
+            className="data-[state=inactive]:hidden"
+          >
+            <ProjectSchedules
+              draft={draftSchedules}
+              branches={branches ?? []}
+              onDraftChange={(next) => {
+                setSuccess("");
+                setDraftSchedules(next);
+              }}
+              loadError={scheduleLoadError}
+              onRetry={() => setScheduleLoadError("")}
+              busy={busy}
+            />
+          </TabsContent>
+        )}
       </Tabs>
     </main>
   );

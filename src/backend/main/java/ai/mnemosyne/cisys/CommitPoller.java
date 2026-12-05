@@ -475,9 +475,8 @@ public class CommitPoller {
     return QuarkusTransaction.requiringNew()
         .call(() ->
             Build.count(
-                    "projectId = ?1 and trigger in ?2 and status in ?3",
+                    "projectId = ?1 and status in ?2",
                     projectId,
-                    List.of(Build.Trigger.POLL, Build.Trigger.PULL_REQUEST, Build.Trigger.MANUAL),
                     List.of(Build.Status.QUEUED, Build.Status.RUNNING))
                 > 0);
   }

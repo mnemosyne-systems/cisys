@@ -193,7 +193,9 @@ class BuildIntegrityTest {
         "build_status_check must allow exactly the Java Status enum values");
 
     assertEquals(
-        java.util.Set.of("MANUAL", "POLL", "PULL_REQUEST"),
+        java.util.Arrays.stream(Build.Trigger.values())
+            .map(Enum::name)
+            .collect(java.util.stream.Collectors.toSet()),
         arrayValues(constraintDef("build_trigger_check")),
         "build_trigger_check must allow exactly the Java Trigger enum values");
 
@@ -227,8 +229,8 @@ class BuildIntegrityTest {
     for (String status : new String[] {"QUEUED", "RUNNING", "PASSED", "FAILED", "CANCELLED"}) {
       newBuild(p, status, "MANUAL", n++);
     }
-    for (String trigger : new String[] {"MANUAL", "POLL", "PULL_REQUEST"}) {
-      newBuild(p, "PASSED", trigger, n++);
+    for (Build.Trigger trigger : Build.Trigger.values()) {
+      newBuild(p, "PASSED", trigger.name(), n++);
     }
   }
 

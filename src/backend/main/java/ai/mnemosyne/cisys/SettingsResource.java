@@ -81,6 +81,9 @@ public class SettingsResource {
   /** Whether pull request and merge request builds are enabled. */
   public record PullRequests(Boolean enabled) {}
 
+  /** The scheduled build switch. */
+  public record Schedules(Boolean enabled) {}
+
   /** Settings that are not about builds. */
   public record General(Settings.ArticleEditors articleEditors) {}
 
@@ -581,6 +584,65 @@ public class SettingsResource {
                   "changed", changed));
         });
     return new PullRequests(input.enabled());
+  }
+
+  /** The scheduled build setting. */
+  @GET
+  @Path("/schedules")
+  public Schedules schedules() {
+    requireAdmin();
+    return new Schedules(Settings.current().schedulesEnabled);
+  }
+
+  /**
+   * Saves the scheduled build setting. Turning it on moves every schedule's next run to its next
+   * time from now, so nothing is queued for times that passed while it was off. Schedules are kept
+   * while it is off.
+   */
+  @PUT
+  @Path("/schedules")
+  @Audited(
+      action = AuditAction.SETTINGS_SCHEDULES_UPDATE,
+      target = AuditTargetType.SETTINGS,
+      summary = "Update scheduled build settings")
+  public Schedules updateSchedules(Schedules input) {
+    requireAdmin();
+    if (input == null || input.enabled() == null) {
+      throw new BadRequestException("Scheduled builds must be on or off");
+    }
+    io.quarkus.narayana.jta.QuarkusTransaction.requiringNew()
+        .run(() -> {
+          Settings s = Settings.findById(1L, LockModeType.PESSIMISTIC_WRITE);
+          if (s == null) {
+            s = new Settings();
+            s.persist();
+          }
+          boolean previous = s.schedulesEnabled;
+          s.schedulesEnabled = input.enabled();
+          if (!previous && s.schedulesEnabled) {
+            java.time.Instant now = java.time.Instant.now();
+            for (BuildSchedule schedule : BuildSchedule.<BuildSchedule>listAll()) {
+              schedule.nextRunAt =
+                  Cron.parse(schedule.cron).next(now, java.time.ZoneId.of(schedule.timeZone));
+            }
+          }
+          audit.success(
+              AuditAction.SETTINGS_SCHEDULES_UPDATE,
+              AuditTargetType.SETTINGS,
+              1L,
+              "schedules",
+              (Long) null,
+              (String) null,
+              "Updated the scheduled build setting",
+              AuditDetails.of(
+                  "enabledBefore",
+                  previous,
+                  "enabledAfter",
+                  s.schedulesEnabled,
+                  "changed",
+                  previous != s.schedulesEnabled));
+        });
+    return new Schedules(input.enabled());
   }
 
   private Polling pollingResponse(Settings s) {
