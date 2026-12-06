@@ -28,6 +28,7 @@ const OUTCOMES = ["SUCCESS", "DENIED", "FAILURE"];
 const TARGETS = [
   "PROJECT",
   "PROJECT_MEMBER",
+  "BUILD_SCHEDULE",
   "TEAM",
   "TEAM_MEMBER",
   "USER",

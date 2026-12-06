@@ -46,7 +46,8 @@ public class Build extends PanacheEntity {
   public enum Trigger {
     MANUAL,
     POLL,
-    PULL_REQUEST
+    PULL_REQUEST,
+    SCHEDULE
   }
 
   @Enumerated(EnumType.STRING)

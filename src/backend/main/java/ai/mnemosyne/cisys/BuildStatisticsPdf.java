@@ -267,6 +267,7 @@ public class BuildStatisticsPdf {
         switch (r.key()) {
           case "POLL" -> "Poll";
           case "PULL_REQUEST" -> "Pull request";
+          case "SCHEDULE" -> "Schedule";
           default -> "Manual";
         };
     return new Row(
@@ -513,6 +514,7 @@ public class BuildStatisticsPdf {
     return switch (trigger) {
       case "POLL" -> "Poll";
       case "PULL_REQUEST" -> "Pull request";
+      case "SCHEDULE" -> "Schedule";
       default -> "Manual";
     };
   }

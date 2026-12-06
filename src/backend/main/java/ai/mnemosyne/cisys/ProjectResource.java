@@ -481,6 +481,7 @@ public class ProjectResource {
           boolean privateRepository = p.privateRepository;
           ProjectBranch.delete("projectId", id);
           ProjectPullRequest.delete("projectId", id);
+          BuildSchedule.delete("projectId", id);
           p.delete();
           audit.success(
               AuditAction.PROJECT_DELETE,

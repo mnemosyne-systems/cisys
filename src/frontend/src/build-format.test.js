@@ -30,6 +30,7 @@ describe("build-format", () => {
   it("labels the trigger, including merge requests", () => {
     expect(triggerLabel("MANUAL")).toBe("Manual");
     expect(triggerLabel("POLL")).toBe("Poll");
+    expect(triggerLabel("SCHEDULE")).toBe("Schedule");
     expect(triggerLabel("PULL_REQUEST", "GITHUB")).toBe("Pull request");
     expect(triggerLabel("PULL_REQUEST", "GITLAB")).toBe("Merge request");
   });

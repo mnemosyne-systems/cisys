@@ -242,7 +242,9 @@ describe("ProjectSettings webhooks", () => {
   it("loads the webhooks when the tab is opened", async () => {
     const calls = [];
     renderSettings(hooksApi(calls, [existing]));
-    expect(calls).toHaveLength(0);
+    expect(calls.filter(([, path]) => path.includes("/webhooks"))).toHaveLength(
+      0,
+    );
     fireEvent.mouseDown(screen.getByRole("tab", { name: "Webhooks" }));
     const url = await screen.findByLabelText("Webhook URL");
     expect(url.placeholder).toBe("https://hooks.example.com/…");
@@ -769,6 +771,8 @@ describe("unsaved-changes guard cooperation with ProjectSettings", () => {
         if (failTeam) throw new Error("Team assignment rejected");
         return { ...project(), name: "renamed", teamId: 7 };
       }
+      if (path === "/projects/1/schedules")
+        return { enabled: false, schedules: [] };
       throw new Error("unexpected " + path);
     });
     render(
@@ -805,5 +809,237 @@ describe("unsaved-changes guard cooperation with ProjectSettings", () => {
         ["PUT", "/projects/1/team-assignment", { teamId: 7 }],
       ]),
     );
+  });
+});
+
+describe("ProjectSettings schedules", () => {
+  const nightly = {
+    id: 7,
+    branch: "main",
+    cron: "0 2 * * *",
+    timeZone: "UTC",
+    nextRunAt: "2026-12-01T02:00:00Z",
+  };
+
+  function scheduleApi(list = [nightly], enabled = true) {
+    return vi.fn(async (path, options) => {
+      if (path === "/project-pages/cisys/branches")
+        return { branches: ["main", "release"] };
+      if (path === "/projects/1/schedules" && !options)
+        return { enabled, schedules: list };
+      return {};
+    });
+  }
+
+  it("creates, updates and deletes schedules on Save", async () => {
+    const api = scheduleApi([nightly, { ...nightly, id: 8, branch: "old" }]);
+    renderSettings(api);
+    fireEvent.mouseDown(await screen.findByRole("tab", { name: "Schedules" }));
+    fireEvent.change(await screen.findByLabelText("Cron 1"), {
+      target: { value: "30 3 * * 1-5" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Remove schedule 2" }));
+    fireEvent.click(screen.getByRole("button", { name: "Add schedule" }));
+    fireEvent.change(screen.getByLabelText("Branch 2"), {
+      target: { value: "release" },
+    });
+    fireEvent.change(screen.getByLabelText("Cron 2"), {
+      target: { value: "0 0 * * 0" },
+    });
+    fireEvent.change(screen.getByLabelText("Time zone 2"), {
+      target: { value: "Europe/Berlin" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+
+    await screen.findByText("Schedules saved.");
+    const writes = api.mock.calls.filter(([, options]) => options);
+    // Deletes go first, so a project at the limit can swap a schedule in one save.
+    expect(writes).toEqual([
+      ["/projects/1/schedules/8", { method: "DELETE" }],
+      [
+        "/projects/1/schedules/7",
+        {
+          method: "PUT",
+          body: JSON.stringify({
+            branch: "main",
+            cron: "30 3 * * 1-5",
+            timeZone: "UTC",
+          }),
+        },
+      ],
+      [
+        "/projects/1/schedules",
+        {
+          method: "POST",
+          body: JSON.stringify({
+            branch: "release",
+            cron: "0 0 * * 0",
+            timeZone: "Europe/Berlin",
+          }),
+        },
+      ],
+    ]);
+  });
+
+  /** A fake server that keeps its schedules, rejects the cron "bad" and allows `limit` rows. */
+  function fakeServer(initial = [], limit = 20, failRefresh = false) {
+    const rows = initial.map((s) => ({ ...s }));
+    let nextId = 100;
+    let loaded = false;
+    const posts = [];
+    const api = vi.fn(async (path, options) => {
+      if (path === "/project-pages/cisys/branches") return { branches: [] };
+      if (!options) {
+        if (failRefresh && loaded) throw new Error("refresh failed");
+        loaded = true;
+        return { enabled: true, schedules: rows.map((r) => ({ ...r })) };
+      }
+      if (options.method === "DELETE") {
+        const id = Number(path.split("/").pop());
+        rows.splice(
+          rows.findIndex((r) => r.id === id),
+          1,
+        );
+        return null;
+      }
+      const body = JSON.parse(options.body);
+      if (options.method === "POST") posts.push(body.cron);
+      if (body.cron === "bad") throw new Error("Invalid cron field: bad");
+      if (options.method === "POST") {
+        if (rows.length >= limit)
+          throw new Error(`A project can have at most ${limit} schedules`);
+        const row = { id: nextId++, nextRunAt: nightly.nextRunAt, ...body };
+        rows.push(row);
+        return row;
+      }
+      return {};
+    });
+    return { api, rows, posts };
+  }
+
+  async function addRow(index, branch, cron) {
+    fireEvent.click(screen.getByRole("button", { name: "Add schedule" }));
+    fireEvent.change(screen.getByLabelText(`Branch ${index}`), {
+      target: { value: branch },
+    });
+    fireEvent.change(screen.getByLabelText(`Cron ${index}`), {
+      target: { value: cron },
+    });
+  }
+
+  it("does not create a schedule twice when a save fails partway", async () => {
+    const server = fakeServer();
+    renderSettings(server.api);
+    fireEvent.mouseDown(await screen.findByRole("tab", { name: "Schedules" }));
+    await screen.findByText("No schedules");
+    await addRow(1, "main", "0 2 * * *");
+    await addRow(2, "main", "bad");
+
+    for (let i = 0; i < 2; i += 1) {
+      fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+      await screen.findByText("Invalid cron field: bad");
+      await waitFor(() =>
+        expect(
+          screen.getByRole("button", { name: "Save changes" }).disabled,
+        ).toBe(false),
+      );
+    }
+
+    expect(server.posts).toEqual(["0 2 * * *", "bad", "bad"]);
+    expect(server.rows.map((r) => r.cron)).toEqual(["0 2 * * *"]);
+  });
+
+  it("does not create a schedule twice when the refresh fails", async () => {
+    const server = fakeServer([], 20, true);
+    renderSettings(server.api);
+    fireEvent.mouseDown(await screen.findByRole("tab", { name: "Schedules" }));
+    await screen.findByText("No schedules");
+    await addRow(1, "main", "0 2 * * *");
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    await screen.findByText("Schedules saved.");
+    expect(screen.queryByRole("button", { name: "Save changes" })).toBeNull();
+
+    fireEvent.change(screen.getByLabelText("Cron 1"), {
+      target: { value: "0 3 * * *" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    await waitFor(() =>
+      expect(server.api).toHaveBeenCalledWith(
+        "/projects/1/schedules/100",
+        expect.objectContaining({ method: "PUT" }),
+      ),
+    );
+    expect(server.posts).toEqual(["0 2 * * *"]);
+    expect(server.rows).toHaveLength(1);
+  });
+
+  it("swaps a schedule in one save at the per-project limit", async () => {
+    const server = fakeServer([nightly], 1);
+    renderSettings(server.api);
+    fireEvent.mouseDown(await screen.findByRole("tab", { name: "Schedules" }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Remove schedule 1" }),
+    );
+    await addRow(1, "release", "0 0 * * 0");
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+
+    await screen.findByText("Schedules saved.");
+    expect(server.rows.map((r) => r.branch)).toEqual(["release"]);
+  });
+
+  it("shows the Schedules tab with Retry when the schedules fail to load", async () => {
+    let fail = true;
+    const api = vi.fn(async (path) => {
+      if (path === "/project-pages/cisys/branches") return { branches: [] };
+      if (path === "/projects/1/schedules") {
+        if (fail) throw new Error("Unable to load");
+        return { enabled: true, schedules: [nightly] };
+      }
+      return {};
+    });
+    renderSettings(api);
+    fireEvent.mouseDown(await screen.findByRole("tab", { name: "Schedules" }));
+    await screen.findByText("Unable to load");
+    fail = false;
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect((await screen.findByLabelText("Cron 1")).value).toBe("0 2 * * *");
+  });
+
+  it("has no Schedules tab while scheduled builds are off", async () => {
+    const api = scheduleApi([nightly], false);
+    renderSettings(api);
+    await waitFor(() =>
+      expect(api).toHaveBeenCalledWith("/projects/1/schedules"),
+    );
+    expect(screen.queryByRole("tab", { name: "Schedules" })).toBeNull();
+  });
+
+  it("discards staged schedule changes", async () => {
+    renderSettings(scheduleApi());
+    fireEvent.mouseDown(await screen.findByRole("tab", { name: "Schedules" }));
+    fireEvent.change(await screen.findByLabelText("Cron 1"), {
+      target: { value: "5 * * * *" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Discard changes" }));
+    expect(screen.getByLabelText("Cron 1").value).toBe("0 2 * * *");
+    expect(screen.queryByRole("button", { name: "Save changes" })).toBeNull();
+  });
+
+  it("shows the server error and keeps the draft when a save fails", async () => {
+    const api = vi.fn(async (path, options) => {
+      if (path === "/project-pages/cisys/branches") return { branches: [] };
+      if (options?.method === "PUT") throw new Error("Invalid cron field: 61");
+      return { enabled: true, schedules: [nightly] };
+    });
+    renderSettings(api);
+    fireEvent.mouseDown(await screen.findByRole("tab", { name: "Schedules" }));
+    fireEvent.change(await screen.findByLabelText("Cron 1"), {
+      target: { value: "61 * * * *" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "Invalid cron field: 61",
+    );
+    expect(screen.getByLabelText("Cron 1").value).toBe("61 * * * *");
   });
 });

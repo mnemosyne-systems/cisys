@@ -64,6 +64,7 @@ export function triggerLabel(trigger, provider) {
   if (trigger === "PULL_REQUEST")
     return provider === "GITLAB" ? "Merge request" : "Pull request";
   if (trigger === "POLL") return "Poll";
+  if (trigger === "SCHEDULE") return "Schedule";
   return "Manual";
 }
 

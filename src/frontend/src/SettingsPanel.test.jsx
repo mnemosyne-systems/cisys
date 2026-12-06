@@ -23,6 +23,7 @@ vi.mock("./GeneralPanel", () => ({ default: () => null }));
 vi.mock("./NetworkPanel", () => ({ default: () => null }));
 vi.mock("./PollingPanel", () => ({ default: () => null }));
 vi.mock("./PullRequestPanel", () => ({ default: () => null }));
+vi.mock("./SchedulePanel", () => ({ default: () => null }));
 vi.mock("./ReportsPanel", () => ({ default: () => null }));
 
 afterEach(cleanup);

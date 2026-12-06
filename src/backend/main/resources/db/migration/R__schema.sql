@@ -302,11 +302,12 @@ BEGIN
         ALTER TABLE build ADD CONSTRAINT build_status_check
             CHECK (status IN ('QUEUED', 'RUNNING', 'PASSED', 'FAILED', 'CANCELLED'));
     END IF;
-    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'build_trigger_check') THEN
-        ALTER TABLE build ADD CONSTRAINT build_trigger_check
-            CHECK (trigger IN ('MANUAL', 'POLL', 'PULL_REQUEST'));
-    END IF;
 END $$;
+
+-- Recreated on every run so a new trigger value reaches existing databases.
+ALTER TABLE build DROP CONSTRAINT IF EXISTS build_trigger_check;
+ALTER TABLE build ADD CONSTRAINT build_trigger_check
+    CHECK (trigger IN ('MANUAL', 'POLL', 'PULL_REQUEST', 'SCHEDULE'));
 
 ALTER TABLE build ADD COLUMN IF NOT EXISTS triggeractor character varying(255);
 
@@ -327,6 +328,21 @@ CREATE TABLE IF NOT EXISTS projectbranch (
     CONSTRAINT uk_projectbranch UNIQUE (projectid, branch)
 );
 CREATE SEQUENCE IF NOT EXISTS projectbranch_seq START WITH 1 INCREMENT BY 50;
+
+-- Cron schedules that build a branch tip; nextrunat is the next time each one is due.
+CREATE TABLE IF NOT EXISTS buildschedule (
+    id bigint NOT NULL,
+    projectid bigint NOT NULL,
+    branch character varying(255) NOT NULL,
+    cron character varying(100) NOT NULL,
+    timezone character varying(64) NOT NULL,
+    nextrunat timestamp(6) with time zone NOT NULL,
+    CONSTRAINT buildschedule_pkey PRIMARY KEY (id),
+    CONSTRAINT buildschedule_project FOREIGN KEY (projectid) REFERENCES project (id) ON DELETE CASCADE
+);
+CREATE SEQUENCE IF NOT EXISTS buildschedule_seq START WITH 1 INCREMENT BY 50;
+CREATE INDEX IF NOT EXISTS buildschedule_nextrunat ON buildschedule (nextrunat);
+CREATE INDEX IF NOT EXISTS buildschedule_project ON buildschedule (projectid);
 
 -- A polled commit is built at most once per project, however many branches reach it and across
 -- restarts, so the cursor can be advanced without a second build. Manual builds may share a
@@ -353,6 +369,7 @@ CREATE SEQUENCE IF NOT EXISTS projectmember_seq START WITH 1 INCREMENT BY 50;
 
 -- Pull request and merge request builds are opt-in and off by default.
 ALTER TABLE settings ADD COLUMN IF NOT EXISTS pullrequestsenabled boolean NOT NULL DEFAULT false;
+ALTER TABLE settings ADD COLUMN IF NOT EXISTS schedulesenabled boolean NOT NULL DEFAULT false;
 ALTER TABLE settings ADD COLUMN IF NOT EXISTS mirrormanualbuilds boolean NOT NULL DEFAULT false;
 
 -- The provider detected when PR builds were enabled, and the highest number present at that time.

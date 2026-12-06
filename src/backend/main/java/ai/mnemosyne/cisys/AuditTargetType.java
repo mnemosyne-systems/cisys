@@ -12,6 +12,7 @@ package ai.mnemosyne.cisys;
 public enum AuditTargetType {
   PROJECT,
   PROJECT_MEMBER,
+  BUILD_SCHEDULE,
   TEAM,
   TEAM_MEMBER,
   USER,

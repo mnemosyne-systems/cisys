@@ -27,7 +27,7 @@ A build counts toward the period it was requested in.
 
 - **Totals**: builds, passed, failed, cancelled, success rate and average duration.
 - **Projects**: the same figures per project.
-- **Triggers**: the same figures per trigger (manual, poll, pull request).
+- **Triggers**: the same figures per trigger (manual, poll, pull request, schedule).
 - **Branches**: the same figures for the 20 busiest branches, shown only when a single project is selected.
 - **Recent failures**: the last 20 failed builds, each linking to its build page.
 

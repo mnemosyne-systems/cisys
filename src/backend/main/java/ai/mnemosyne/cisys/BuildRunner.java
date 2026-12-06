@@ -759,37 +759,57 @@ public class BuildRunner {
       String triggerActor,
       Integer pullRequest,
       String pullRequestProvider) {
-    Build.Trigger kind = trigger == null ? Build.Trigger.MANUAL : trigger;
     return QuarkusTransaction.requiringNew()
-        .call(() -> {
-          lockQueue();
-          if (Project.findById(projectId) == null) {
-            throw new jakarta.ws.rs.NotFoundException();
-          }
-          if (Build.count("status", Build.Status.QUEUED) >= queueLimit()) {
-            throw new WebApplicationException(
-                jakarta.ws.rs.core.Response.status(429)
-                    .type(jakarta.ws.rs.core.MediaType.APPLICATION_JSON)
-                    .entity(Map.of("error", "Build queue is full. Try again later."))
-                    .build());
-          }
-          Build b = new Build();
-          b.projectId = projectId;
-          b.number = Build.nextNumber(projectId);
-          b.requestedBy = actor;
-          b.status = Build.Status.QUEUED;
-          b.requestedAt = Instant.now();
-          b.repositoryUrl = url;
-          b.branch = branch;
-          b.credentialRef = kind == Build.Trigger.PULL_REQUEST ? null : credentialRef;
-          b.revision = revision;
-          b.trigger = kind;
-          b.triggerActor = triggerActor;
-          b.pullRequest = kind == Build.Trigger.PULL_REQUEST ? pullRequest : null;
-          b.pullRequestProvider = kind == Build.Trigger.PULL_REQUEST ? pullRequestProvider : null;
-          b.persist();
-          return b;
-        });
+        .call(() ->
+            insert(
+                projectId,
+                actor,
+                url,
+                branch,
+                credentialRef,
+                revision,
+                trigger,
+                triggerActor,
+                pullRequest,
+                pullRequestProvider));
+  }
+
+  /** {@link #submit} inside the caller's transaction, so the caller can commit more with it. */
+  Build insert(
+      Long projectId,
+      String actor,
+      String url,
+      String branch,
+      String credentialRef,
+      String revision,
+      Build.Trigger trigger,
+      String triggerActor,
+      Integer pullRequest,
+      String pullRequestProvider) {
+    Build.Trigger kind = trigger == null ? Build.Trigger.MANUAL : trigger;
+    lockQueue();
+    if (Project.findById(projectId) == null) {
+      throw new jakarta.ws.rs.NotFoundException();
+    }
+    if (Build.count("status", Build.Status.QUEUED) >= queueLimit()) {
+      throw queueFull();
+    }
+    Build b = new Build();
+    b.projectId = projectId;
+    b.number = Build.nextNumber(projectId);
+    b.requestedBy = actor;
+    b.status = Build.Status.QUEUED;
+    b.requestedAt = Instant.now();
+    b.repositoryUrl = url;
+    b.branch = branch;
+    b.credentialRef = kind == Build.Trigger.PULL_REQUEST ? null : credentialRef;
+    b.revision = revision;
+    b.trigger = kind;
+    b.triggerActor = triggerActor;
+    b.pullRequest = kind == Build.Trigger.PULL_REQUEST ? pullRequest : null;
+    b.pullRequestProvider = kind == Build.Trigger.PULL_REQUEST ? pullRequestProvider : null;
+    b.persist();
+    return b;
   }
 
   /** A pull request submission, and whether it created a new build or matched an existing one. */
@@ -1006,13 +1026,15 @@ public class BuildRunner {
   }
 
   /**
-   * The mirror a build checks out from, or null to clone from the repository. Poll and pull request
-   * builds always use it. A manual build uses it when {@link Settings#mirrorManualBuilds} is on:
-   * the mirror is fetched first, so the build gets the branch's current tip, and a failed fetch
-   * falls back to the repository.
+   * The mirror a build checks out from, or null to clone from the repository. Poll, pull request
+   * and scheduled builds always use it. A manual build uses it when {@link
+   * Settings#mirrorManualBuilds} is on: the mirror is fetched first, so the build gets the branch's
+   * current tip, and a failed fetch falls back to the repository.
    */
   Path mirrorFor(Build b) {
-    if (b.trigger == Build.Trigger.POLL || b.trigger == Build.Trigger.PULL_REQUEST) {
+    if (b.trigger == Build.Trigger.POLL
+        || b.trigger == Build.Trigger.PULL_REQUEST
+        || b.trigger == Build.Trigger.SCHEDULE) {
       return mirrors.path(b.projectId);
     }
     Project p =
