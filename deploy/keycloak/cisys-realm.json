@@ -1,0 +1,86 @@
+{
+  "realm": "cisys",
+  "enabled": true,
+  "registrationAllowed": false,
+  "sslRequired": "external",
+  "bruteForceProtected": true,
+  "roles": {
+    "realm": [
+      {
+        "name": "member"
+      },
+      {
+        "name": "lead"
+      },
+      {
+        "name": "admin"
+      }
+    ]
+  },
+  "clients": [
+    {
+      "clientId": "cisys-ui",
+      "enabled": true,
+      "publicClient": true,
+      "standardFlowEnabled": true,
+      "directAccessGrantsEnabled": false,
+      "attributes": {
+        "pkce.code.challenge.method": "S256",
+        "post.logout.redirect.uris": "https://${CISYS_DOMAIN}/*"
+      },
+      "redirectUris": [
+        "https://${CISYS_DOMAIN}/*"
+      ],
+      "webOrigins": [
+        "https://${CISYS_DOMAIN}"
+      ]
+    },
+    {
+      "clientId": "cisys-backend",
+      "enabled": true,
+      "publicClient": false,
+      "secret": "${KEYCLOAK_ADMIN_CLIENT_SECRET}",
+      "serviceAccountsEnabled": true,
+      "standardFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "defaultClientScopes": [
+        "basic",
+        "roles",
+        "kc-admin-api"
+      ]
+    }
+  ],
+  "users": [
+    {
+      "username": "admin",
+      "enabled": true,
+      "credentials": [
+        {
+          "type": "password",
+          "value": "${CISYS_ADMIN_PASSWORD}",
+          "temporary": true
+        }
+      ],
+      "requiredActions": [
+        "UPDATE_PASSWORD"
+      ],
+      "realmRoles": [
+        "admin"
+      ],
+      "firstName": "Admin",
+      "lastName": "Cisys"
+    },
+    {
+      "username": "service-account-cisys-backend",
+      "enabled": true,
+      "serviceAccountClientId": "cisys-backend",
+      "clientRoles": {
+        "realm-management": [
+          "manage-users",
+          "view-users",
+          "view-realm"
+        ]
+      }
+    }
+  ]
+}

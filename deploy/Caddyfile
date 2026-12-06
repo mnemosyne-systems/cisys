@@ -1,0 +1,29 @@
+{$CISYS_DOMAIN} {
+	encode zstd gzip
+
+	# Replace X-Forwarded-For instead of appending, so a client cannot choose its own address.
+	handle /api/* {
+		reverse_proxy 127.0.0.1:8080 {
+			header_up X-Forwarded-For {remote_host}
+		}
+	}
+
+	handle /auth/* {
+		# The Keycloak admin console and its API, only from private networks.
+		@admin {
+			path /auth/admin /auth/admin/*
+			not remote_ip private_ranges
+		}
+		respond @admin 403
+
+		reverse_proxy 127.0.0.1:8180 {
+			header_up X-Forwarded-For {remote_host}
+		}
+	}
+
+	handle {
+		root * /srv/cisys
+		try_files {path} /index.html
+		file_server
+	}
+}
