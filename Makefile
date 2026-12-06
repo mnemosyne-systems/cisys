@@ -1,4 +1,4 @@
-.PHONY: all clean run test lint check build docs platform-start platform-stop reset frontend format format-check checkstyle setup full
+.PHONY: all clean run test lint check build package docs platform-start platform-stop reset frontend format format-check checkstyle setup full
 
 all: clean lint run
 
@@ -37,6 +37,9 @@ checkstyle:
 
 build: frontend
 	@npm --prefix src/frontend run build
+
+package: build
+	@mvn package -DskipTests
 
 clean:
 	@mvn clean

@@ -1,0 +1,12 @@
+# systemd user unit for the cisys user: ~/.config/systemd/user/cisys.service
+[Unit]
+Description=cisys
+After=network-online.target
+
+[Service]
+EnvironmentFile=/etc/cisys/cisys.env
+ExecStart=/usr/bin/java -jar /opt/cisys/quarkus-app/quarkus-run.jar
+Restart=on-failure
+
+[Install]
+WantedBy=default.target

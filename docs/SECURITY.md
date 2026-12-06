@@ -251,6 +251,6 @@ The public project page, its builds, logs, branches and commit history, and the 
 
 ## TLS
 
-The application is not configured for TLS. Terminate TLS in a reverse proxy, or configure the [Quarkus TLS registry](https://quarkus.io/guides/tls-registry-reference), before any shared deployment. Keycloak must also be moved off `start-dev` and onto HTTPS in that case.
+The application is not configured for TLS. Terminate TLS in a reverse proxy, or configure the [Quarkus TLS registry](https://quarkus.io/guides/tls-registry-reference), before any shared deployment. Keycloak must also be moved off `start-dev` and onto HTTPS in that case. The install in `deploy/` does both: Caddy terminates TLS for the frontend, the API and Keycloak, which runs with `start`.
 
 See [ROADMAP.md](ROADMAP.md) for the planned hardening work.

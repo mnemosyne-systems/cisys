@@ -180,12 +180,12 @@ sudoedit /etc/cisys/git.env      # add the line CISYS_GIT_ACME_APP=github_pat_..
 ```
 
 ```ini
-# /etc/systemd/system/cisys.service.d/git.conf
+# ~cisys/.config/systemd/user/cisys.service.d/git.conf
 [Service]
 EnvironmentFile=/etc/cisys/git.env
 ```
 
-Then run `sudo systemctl daemon-reload && sudo systemctl restart cisys`.
+Then run `sudo systemctl --user -M cisys@ daemon-reload && sudo systemctl --user -M cisys@ restart cisys`. See the **Installing** chapter for the service.
 
 **4. Create the project.** Sign in to cisys as an admin and fill in **Add a project** on the **Projects** page:
 

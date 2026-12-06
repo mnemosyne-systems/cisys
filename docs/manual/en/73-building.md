@@ -53,7 +53,7 @@ The backend tests run against a PostgreSQL container started by Quarkus Dev Serv
 make package
 ```
 
-Production deployment (TLS, secrets, hardened Keycloak, migrations) are not supported yet.
+This builds the backend into `target/quarkus-app` and the frontend into `src/frontend/dist`. The **Installing** chapter covers running them.
 
 ## Makefile
 
@@ -65,6 +65,7 @@ The targets are
 * `lint` - Run the frontend ESLint check
 * `check` - Run the frontend checks (lint and build), as CI does
 * `build` - Build the frontend
+* `package` - Build the frontend and the backend for an install
 * `run` - Run the backend and the frontend in development mode
 * `test` - Run the frontend lint and the backend test cases
 * `docs` - Generate the manual

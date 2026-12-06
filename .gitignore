@@ -3,3 +3,4 @@ node_modules/
 src/frontend/dist/
 .env
 *.log
+deploy/frontend/

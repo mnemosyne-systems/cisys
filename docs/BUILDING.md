@@ -166,7 +166,7 @@ When upgrading from `CISYS_SECRET_KEY`, create the master key file and keep `CIS
 
 ### Running the built frontend on another origin
 
-The frontend is a static bundle (`npm --prefix src/frontend run build`, output in `src/frontend/dist`). cisys does not serve it: a static host or a reverse proxy serves the bundle and forwards `/api` to the backend. Deploying that host is out of scope here; this section only covers the endpoints the bundle uses.
+The frontend is a static bundle (`npm --prefix src/frontend run build`, output in `src/frontend/dist`). cisys does not serve it: a static host or a reverse proxy serves the bundle and forwards `/api` to the backend. `deploy/` has a supported single-host setup with Caddy, described in the **Installing** chapter of the manual; this section covers the endpoints the bundle uses on any other host.
 
 The bundle reads its endpoints at runtime from `/config.js` (copied from `src/frontend/public/config.js` into `dist`). Edit `config.js` next to `index.html`; no rebuild is needed:
 
