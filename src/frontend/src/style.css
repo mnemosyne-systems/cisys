@@ -1256,10 +1256,20 @@ body {
   padding-top: 1rem;
   font-size: 0.875rem;
 }
+.queue-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  grid-column: 3 / -1;
+  justify-self: end;
+}
 @media (max-width: 860px) {
   .user-filters,
   .user-row {
     grid-template-columns: minmax(0, 1fr);
+  }
+  .queue-actions {
+    grid-column: auto;
   }
 }
 /* Project members (settings page) */
