@@ -242,7 +242,7 @@ describe("ProjectSettings webhooks", () => {
   it("loads the webhooks when the tab is opened", async () => {
     const calls = [];
     renderSettings(hooksApi(calls, [existing]));
-    expect(calls).toHaveLength(0);
+    expect(calls.filter(([, p]) => p.includes("/webhooks"))).toHaveLength(0);
     fireEvent.mouseDown(screen.getByRole("tab", { name: "Webhooks" }));
     const url = await screen.findByLabelText("Webhook URL");
     expect(url.placeholder).toBe("https://hooks.example.com/…");
@@ -769,6 +769,7 @@ describe("unsaved-changes guard cooperation with ProjectSettings", () => {
         if (failTeam) throw new Error("Team assignment rejected");
         return { ...project(), name: "renamed", teamId: 7 };
       }
+      if (path === "/projects/1/secrets") return [];
       throw new Error("unexpected " + path);
     });
     render(
@@ -805,5 +806,49 @@ describe("unsaved-changes guard cooperation with ProjectSettings", () => {
         ["PUT", "/projects/1/team-assignment", { teamId: 7 }],
       ]),
     );
+  });
+});
+
+describe("ProjectSettings secrets", () => {
+  it("keeps only typed values when a lead's new URL clears the secrets", async () => {
+    const calls = [];
+    const api = vi.fn(async (path, opts = {}) => {
+      const body = opts.body ? JSON.parse(opts.body) : null;
+      calls.push([opts.method || "GET", path, body]);
+      if (path === "/projects/1" && opts.method === "PUT") {
+        return { ...project(), repositoryUrl: body.repositoryUrl };
+      }
+      if (path === "/projects/1/secrets" && opts.method === "PUT") {
+        return body.secrets.map((s) => ({ name: s.name, updatedAt: "" }));
+      }
+      if (path === "/projects/1/secrets") {
+        return [{ name: "NPM_TOKEN", updatedAt: "" }];
+      }
+      throw new Error("unexpected " + path);
+    });
+    renderSettings(api);
+
+    expect(await screen.findByText("NPM_TOKEN")).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("Repository URL"), {
+      target: { value: "https://github.com/org/moved" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Add secret" }));
+    fireEvent.change(screen.getByLabelText("Secret name"), {
+      target: { value: "DEPLOY_KEY" },
+    });
+    fireEvent.change(screen.getByLabelText("Value of DEPLOY_KEY"), {
+      target: { value: "deploy-value" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+
+    await waitFor(() =>
+      expect(calls).toContainEqual([
+        "PUT",
+        "/projects/1/secrets",
+        { secrets: [{ name: "DEPLOY_KEY", value: "deploy-value" }] },
+      ]),
+    );
+    await waitFor(() => expect(screen.queryByText("NPM_TOKEN")).toBeNull());
+    expect(screen.getByText("DEPLOY_KEY")).toBeTruthy();
   });
 });

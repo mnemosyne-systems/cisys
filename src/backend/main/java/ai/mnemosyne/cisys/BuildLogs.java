@@ -261,6 +261,49 @@ public class BuildLogs {
         });
   }
 
+  /** What a masked value is stored as. */
+  static final String MASK = "***";
+
+  static final int MIN_MASK = ProjectSecretResource.MIN_VALUE;
+
+  /** {@code data} with every occurrence of {@code masks}, longest first, as {@link #MASK}. */
+  static byte[] masked(byte[] data, byte[][] masks) {
+    if (masks.length == 0) {
+      return data;
+    }
+    byte[] mask = MASK.getBytes(StandardCharsets.UTF_8);
+    ByteArrayOutputStream out = new ByteArrayOutputStream(data.length);
+    int i = 0;
+    outer:
+    while (i < data.length) {
+      for (byte[] m : masks) {
+        if (data[i] == m[0]
+            && i + m.length <= data.length
+            && java.util.Arrays.equals(data, i, i + m.length, m, 0, m.length)) {
+          out.write(mask, 0, mask.length);
+          i += m.length;
+          continue outer;
+        }
+      }
+      out.write(data[i++]);
+    }
+    return out.toByteArray();
+  }
+
+  /** The length of the longest start of one of {@code masks} that {@code data} ends with. */
+  static int cutOff(byte[] data, byte[][] masks) {
+    int longest = 0;
+    for (byte[] m : masks) {
+      for (int n = Math.min(m.length - 1, data.length); n > longest; n--) {
+        if (java.util.Arrays.equals(data, data.length - n, data.length, m, 0, n)) {
+          longest = n;
+          break;
+        }
+      }
+    }
+    return longest;
+  }
+
   /**
    * Never throws: a storage failure is recorded and later output is dropped, so the build is never
    * blocked.
@@ -272,6 +315,12 @@ public class BuildLogs {
     private boolean failed;
     private Throwable failure;
     private final ScheduledFuture<?> task;
+
+    /** The values to store as {@link #MASK}, longest first. */
+    private byte[][] masks = new byte[0][];
+
+    /** Bytes kept back from a flush, so a value split across two writes is still found. */
+    private int hold;
 
     private Writer(long oid) {
       this.oid = oid;
@@ -291,6 +340,46 @@ public class BuildLogs {
         if (buffer.size() >= FLUSH_BYTES) {
           flush();
         }
+      }
+    }
+
+    /**
+     * Stores every later occurrence of the values, and of each of their lines, as {@link #MASK}.
+     * Lines shorter than {@link #MIN_MASK} are left, as they would hide ordinary output.
+     */
+    public synchronized void mask(java.util.Collection<String> values) {
+      java.util.Set<String> all = new java.util.HashSet<>();
+      for (String v : values) {
+        if (v == null) {
+          continue;
+        }
+        all.add(v);
+        v.lines().forEach(all::add);
+      }
+      masks =
+          all.stream()
+              .filter(v -> v.length() >= MIN_MASK)
+              .map(v -> v.getBytes(StandardCharsets.UTF_8))
+              .sorted((a, b) -> b.length - a.length)
+              .toArray(byte[][]::new);
+      hold = masks.length == 0 ? 0 : masks[0].length - 1;
+    }
+
+    /**
+     * Ends the output of a process: a value cut off at the end, by the log limit, a timeout or a
+     * kill, is stored as {@link #MASK}, as the rest of it will not come.
+     */
+    public synchronized void endOutput() {
+      if (masks.length == 0 || failed || buffer.size() == 0) {
+        return;
+      }
+      byte[] data = masked(buffer.toByteArray(), masks);
+      int cut = cutOff(data, masks);
+      buffer.reset();
+      buffer.write(data, 0, data.length - cut);
+      if (cut > 0) {
+        byte[] mask = MASK.getBytes(StandardCharsets.UTF_8);
+        buffer.write(mask, 0, mask.length);
       }
     }
 
@@ -317,12 +406,23 @@ public class BuildLogs {
     }
 
     private void flush() {
+      flush(false);
+    }
+
+    private void flush(boolean all) {
       if (failed || buffer.size() == 0) {
         return;
       }
       try {
-        writeAtEnd(oid, buffer.toByteArray(), buffer.size());
+        byte[] data = masked(buffer.toByteArray(), masks);
+        // A value cut off at the end is masked once the rest of it arrives.
+        int keep = all ? 0 : Math.min(hold, data.length);
+        int length = data.length - keep;
+        if (length > 0) {
+          writeAtEnd(oid, data, length);
+        }
         buffer.reset();
+        buffer.write(data, length, keep);
       } catch (Throwable e) {
         failure = e;
         failed = true;
@@ -337,7 +437,8 @@ public class BuildLogs {
         if (closed) {
           return;
         }
-        flush();
+        endOutput();
+        flush(true);
         closed = true;
       }
     }

@@ -23,12 +23,12 @@ import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.jboss.logging.Logger;
 
 /**
- * Encrypts team Git tokens and webhook secrets with AES-256-GCM. The stored value is {@code
- * [version][nonce][ciphertext and tag]}, and the id passed in is the associated data. The key is
- * derived from the master key file ({@code cisys.master-key-file}, by default {@code
- * ~/.cisys/master.key}) written by {@code cisys-admin master-key}; see {@link MasterKey}. It is
- * read on first use and then cached, so a missing or invalid file never prevents the application
- * from starting, and a file created later is picked up without a restart.
+ * Encrypts team Git tokens, webhook secrets and project build secrets with AES-256-GCM. The stored
+ * value is {@code [version][nonce][ciphertext and tag]}, and the id or context passed in is the
+ * associated data. The key is derived from the master key file ({@code cisys.master-key-file}, by
+ * default {@code ~/.cisys/master.key}) written by {@code cisys-admin master-key}; see {@link
+ * MasterKey}. It is read on first use and then cached, so a missing or invalid file never prevents
+ * the application from starting, and a file created later is picked up without a restart.
  *
  * <p>Values of version 1 were encrypted with the former {@code CISYS_SECRET_KEY} ({@code
  * cisys.secret-key}). While it is set they are still read, and {@link CredentialMigration}
@@ -103,18 +103,30 @@ public class CredentialCipher {
 
   /** Encrypts a token bound to a team; the result is safe to store as {@code bytea}. */
   public byte[] encrypt(String token, Long teamId) {
+    if (teamId == null) {
+      throw new IllegalArgumentException("team id is required");
+    }
+    return encrypt(token, teamId.toString());
+  }
+
+  /**
+   * Encrypts {@code token} bound to {@code context}, which must be given again to decrypt it. A
+   * prefixed context, such as {@link ProjectSecret#context}, keeps the value from being read as
+   * another kind.
+   */
+  public byte[] encrypt(String token, String context) {
     if (token == null) {
       throw new IllegalArgumentException("token is required");
     }
-    if (teamId == null) {
-      throw new IllegalArgumentException("team id is required");
+    if (context == null) {
+      throw new IllegalArgumentException("context is required");
     }
     try {
       byte[] nonce = new byte[NONCE_BYTES];
       random.nextBytes(nonce);
       Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
       cipher.init(Cipher.ENCRYPT_MODE, key(), new GCMParameterSpec(TAG_BITS, nonce));
-      cipher.updateAAD(teamId.toString().getBytes(StandardCharsets.UTF_8));
+      cipher.updateAAD(context.getBytes(StandardCharsets.UTF_8));
       byte[] encrypted = cipher.doFinal(token.getBytes(StandardCharsets.UTF_8));
       byte[] stored = new byte[1 + NONCE_BYTES + encrypted.length];
       stored[0] = VERSION;
@@ -129,13 +141,21 @@ public class CredentialCipher {
 
   /** Decrypts a team-bound token; a tampered value, team or key is rejected. */
   public String decrypt(byte[] stored, Long teamId) {
+    if (teamId == null) {
+      throw new CredentialException(CANNOT_DECRYPT);
+    }
+    return decrypt(stored, teamId.toString());
+  }
+
+  /** Decrypts a value stored with {@link #encrypt(String, String)} for the same context. */
+  public String decrypt(byte[] stored, String context) {
     if (stored == null || stored.length < 1 + NONCE_BYTES + TAG_BITS / 8) {
       throw new CredentialException(CANNOT_DECRYPT);
     }
     if (stored[0] != VERSION && stored[0] != LEGACY_VERSION) {
       throw new CredentialException(CANNOT_DECRYPT);
     }
-    if (teamId == null) {
+    if (context == null) {
       throw new CredentialException(CANNOT_DECRYPT);
     }
     SecretKeySpec decryptKey = stored[0] == VERSION ? key() : legacyKey();
@@ -144,7 +164,7 @@ public class CredentialCipher {
       System.arraycopy(stored, 1, nonce, 0, NONCE_BYTES);
       Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
       cipher.init(Cipher.DECRYPT_MODE, decryptKey, new GCMParameterSpec(TAG_BITS, nonce));
-      cipher.updateAAD(teamId.toString().getBytes(StandardCharsets.UTF_8));
+      cipher.updateAAD(context.getBytes(StandardCharsets.UTF_8));
       byte[] plaintext = cipher.doFinal(stored, 1 + NONCE_BYTES, stored.length - 1 - NONCE_BYTES);
       return new String(plaintext, StandardCharsets.UTF_8);
     } catch (GeneralSecurityException e) {

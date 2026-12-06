@@ -23,6 +23,11 @@ import PageHeader from "./components/layout/PageHeader";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "./components/ui/tabs";
 import ProjectMembers from "./ProjectMembers";
 import { diffMembers, toMap } from "./member-diff";
+import ProjectSecrets, {
+  secretRows,
+  secretsBody,
+  secretsChanged,
+} from "./ProjectSecrets";
 import { badgeMarkdown } from "./build-format";
 import WebhooksPanel from "./WebhooksPanel";
 import { body as webhookBody, diffWebhooks, toDraft } from "./webhook-diff";
@@ -67,6 +72,9 @@ export default function ProjectSettings({
   const [originalMembers, setOriginalMembers] = useState(null); // null while loading / before Team is opened
   const [draftMembers, setDraftMembers] = useState(null);
   const [memberLoadError, setMemberLoadError] = useState("");
+  const [originalSecrets, setOriginalSecrets] = useState(null);
+  const [draftSecrets, setDraftSecrets] = useState([]);
+  const [secretsLoadError, setSecretsLoadError] = useState("");
   // Usernames offered by the Team tab's Add drop-down: the users the Users page lists.
   const [users, setUsers] = useState(null);
   const [originalHooks, setOriginalHooks] = useState(null);
@@ -147,6 +155,25 @@ export default function ProjectSettings({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tab, api, project.id, originalHooks]);
 
+  useEffect(() => {
+    if (originalSecrets !== null || secretsLoadError) return;
+    let active = true;
+    api(`/projects/${project.id}/secrets`)
+      .then((data) => {
+        if (!active) return;
+        const list = Array.isArray(data) ? data : [];
+        setOriginalSecrets(list);
+        setDraftSecrets(secretRows(list));
+      })
+      .catch((e) => {
+        if (!active) return;
+        setSecretsLoadError(e?.message || "Unable to load the secrets.");
+      });
+    return () => {
+      active = false;
+    };
+  }, [api, project.id, originalSecrets, secretsLoadError]);
+
   // The users that can be added load once, the first time the Team tab is opened.
   useEffect(() => {
     if (tab !== "team" || users !== null) return;
@@ -185,7 +212,9 @@ export default function ProjectSettings({
     ? diffWebhooks(originalHooks, draftHooks)
     : null;
   const hooksDirty = hookPlan?.changed ?? false;
-  const dirty = repoDirty || teamDirty || membersDirty || hooksDirty;
+  const secretsDirty = secretsChanged(originalSecrets, draftSecrets);
+  const dirty =
+    repoDirty || teamDirty || membersDirty || hooksDirty || secretsDirty;
 
   // Warn before accidentally leaving with unsaved changes.
   const dirtyRef = React.useRef(dirty);
@@ -374,9 +403,13 @@ export default function ProjectSettings({
     setSuccess("");
     if (tab === "general") {
       let committed = null;
+      // A lead's new repository URL deletes the project's secrets on the server.
+      let secretsCleared = false;
       try {
         if (repoDirty) {
           committed = await repoPut();
+          secretsCleared =
+            !isAdmin && committed.repositoryUrl !== repoSnapshot.url;
         }
         if (teamDirty) {
           committed = await api(`/projects/${project.id}/team-assignment`, {
@@ -386,8 +419,28 @@ export default function ProjectSettings({
         }
         if (committed) {
           applySaved(committed, true);
+          committed = null;
+        }
+        if (secretsDirty || secretsCleared) {
+          // Only the values typed in this save are left to store.
+          const rows = secretsCleared
+            ? draftSecrets
+                .filter((row) => row.value !== "")
+                .map((row) => ({ ...row, stored: false }))
+            : draftSecrets;
+          const saved = await api(`/projects/${project.id}/secrets`, {
+            method: "PUT",
+            body: JSON.stringify(secretsBody(rows)),
+          });
+          const list = Array.isArray(saved) ? saved : [];
+          setOriginalSecrets(list);
+          setDraftSecrets(secretRows(list));
         }
       } catch (e) {
+        if (secretsCleared) {
+          // Reloads the list the server now has.
+          setOriginalSecrets(null);
+        }
         if (committed) {
           // repoPut() already persisted on the server before team-assignment failed:
           // commit the saved repository snapshot and notify the parent while keeping
@@ -465,6 +518,7 @@ export default function ProjectSettings({
       setCredential(repoSnapshot.credential);
       setCache(repoSnapshot.cache);
       setTeamId(repoSnapshot.teamId);
+      setDraftSecrets(secretRows(originalSecrets));
       setError("");
       return;
     }
@@ -479,7 +533,7 @@ export default function ProjectSettings({
 
   const tabDirty =
     tab === "general"
-      ? repoDirty || teamDirty
+      ? repoDirty || teamDirty || secretsDirty
       : tab === "team"
         ? membersDirty
         : tab === "webhooks"
@@ -660,6 +714,17 @@ export default function ProjectSettings({
               </form>
             </CardContent>
           </Card>
+          <ProjectSecrets
+            original={originalSecrets}
+            draft={draftSecrets}
+            onDraftChange={(next) => {
+              setSuccess("");
+              setDraftSecrets(next);
+            }}
+            onRetry={() => setSecretsLoadError("")}
+            loadError={secretsLoadError}
+            busy={busy}
+          />
         </TabsContent>
         <TabsContent
           value="team"
