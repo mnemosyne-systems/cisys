@@ -12,6 +12,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
@@ -36,13 +37,30 @@ public abstract class ExecuteReport implements ReportType {
     return TIMEOUT_SECONDS;
   }
 
+  /** The server's environment variables the program gets; the rest can hold its secrets. */
+  static final List<String> ENVIRONMENT =
+      List.of("PATH", "HOME", "USER", "LANG", "LC_ALL", "TMPDIR");
+
+  @Override
+  public boolean runsOnHost() {
+    return true;
+  }
+
   @Override
   public Report run(Context context) throws IOException, InterruptedException {
-    Process p =
+    ProcessBuilder pb =
         new ProcessBuilder(command(context))
             .directory(context.checkout().toFile())
-            .redirectErrorStream(true)
-            .start();
+            .redirectErrorStream(true);
+    Map<String, String> env = pb.environment();
+    env.clear();
+    for (String key : ENVIRONMENT) {
+      String value = System.getenv(key);
+      if (value != null) {
+        env.put(key, value);
+      }
+    }
+    Process p = pb.start();
     // The program gets no input; one that waits for a terminal would otherwise run until the
     // timeout.
     p.getOutputStream().close();

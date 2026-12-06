@@ -100,7 +100,7 @@ class BuildReportTest {
     Seeded s = seed(false);
     List<String> log = new ArrayList<>();
 
-    runner.runReports(s.buildId(), Workflow.parse(WORKFLOW), checkout, log::add);
+    runner.runReports(s.buildId(), Workflow.parse(WORKFLOW), checkout, false, log::add);
 
     assertEquals(
         List.of(
@@ -130,6 +130,7 @@ class BuildReportTest {
         s.buildId(),
         Workflow.parse(WORKFLOW.substring(0, WORKFLOW.indexOf("reports:"))),
         checkout,
+        false,
         log::add);
     assertTrue(log.isEmpty());
     assertEquals(
@@ -142,7 +143,7 @@ class BuildReportTest {
   @Test
   void anonymousCannotReadThePrivateProjectsReports() {
     Seeded s = seed(true);
-    runner.runReports(s.buildId(), Workflow.parse(WORKFLOW), checkout, line -> {});
+    runner.runReports(s.buildId(), Workflow.parse(WORKFLOW), checkout, false, line -> {});
     given()
         .get("/api/project-pages/" + s.name().toLowerCase() + "/builds/" + s.buildId() + "/reports")
         .then()

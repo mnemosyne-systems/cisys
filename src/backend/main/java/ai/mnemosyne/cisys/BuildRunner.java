@@ -1489,7 +1489,7 @@ public class BuildRunner {
         collectArtifacts(id, workflow, artifactDir, log::line);
       }
       if (!handle.cancelled) {
-        runReports(id, workflow, workspace, log::line);
+        runReports(id, workflow, workspace, requireLocalMirror, log::line);
       }
     } catch (Exception e) {
       // A failure caused by the cancellation is not reported as one.
@@ -1618,7 +1618,11 @@ public class BuildRunner {
    * changes the build's result.
    */
   void runReports(
-      Long id, Workflow workflow, Path checkout, java.util.function.Consumer<String> log) {
+      Long id,
+      Workflow workflow,
+      Path checkout,
+      boolean pullRequest,
+      java.util.function.Consumer<String> log) {
     if (workflow.reports() == null) {
       return;
     }
@@ -1640,6 +1644,14 @@ public class BuildRunner {
         String name = options.get("name");
         if (type == null) {
           log.accept("Report " + name + " skipped: no report type " + e.getKey());
+          continue;
+        }
+        if (type.runsOnHost() && plugin == null) {
+          log.accept("Report " + name + " skipped: an admin has not set up " + e.getKey());
+          continue;
+        }
+        if (type.runsOnHost() && pullRequest) {
+          log.accept("Report " + name + " skipped: pull request builds do not run " + e.getKey());
           continue;
         }
         try {

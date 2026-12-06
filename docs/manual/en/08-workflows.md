@@ -265,11 +265,11 @@ reports:
 ```
 
 * `list` lists the workflow's dependencies and the files of the checkout.
-* `orangu` runs `orangu -p "<prompt>"` in the checkout and keeps what it prints, such as the review of `/auto_review`. `prompt` is required. The program runs on the cisys host, not in the build container, with no input.
+* `orangu` runs `orangu -p "<prompt>"` in the checkout and keeps what it prints, such as the review of `/auto_review`. `prompt` is required. The program runs on the cisys host, not in the build container, with no input. It gets only the `PATH`, `HOME`, `USER`, `LANG`, `LC_ALL` and `TMPDIR` variables of the server's environment. It runs only when an admin has set up the type under **Settings** → **Reports**, and never for a pull request build.
 
 ### Settings > Reports
 
-Admins set up report types under **Settings** → **Reports**: the type (the key under `reports`), the installed Java class that runs it, and its variables, one `key=value` per line. The `orangu` class takes `path`, the path to the orangu executable; without it `orangu` is looked up on the `PATH` of cisys. The path is set here and cannot be set from a workflow. A type without a setting uses the built-in class of the same name.
+Admins set up report types under **Settings** → **Reports**: the type (the key under `reports`), the installed Java class that runs it, and its variables, one `key=value` per line. The `orangu` class takes `path`, the path to the orangu executable; without it `orangu` is looked up on the `PATH` of cisys. The path is set here and cannot be set from a workflow. A type without a setting uses the built-in class of the same name, except a type that runs a program on the host, such as `orangu`, which is skipped.
 
 | Method | Path | Result |
 | :----- | :--- | :----- |

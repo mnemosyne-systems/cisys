@@ -24,6 +24,14 @@ public interface ReportType {
   Report run(Context context) throws Exception;
 
   /**
+   * Whether the type runs a program on the cisys host. Such a type runs only when an admin set it
+   * up under Settings &gt; Reports, and never for a pull request build.
+   */
+  default boolean runsOnHost() {
+    return false;
+  }
+
+  /**
    * What a report runs against: the checkout, the parsed workflow and the report's own entry from
    * the workflow, which always has a {@code name}, and the variables an admin set for the type
    * under Settings &gt; Reports.
