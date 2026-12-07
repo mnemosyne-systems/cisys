@@ -16,6 +16,7 @@ import {
   ListOrdered,
   Newspaper,
   ScrollText,
+  Server,
   Settings,
   Users,
 } from "lucide-react";
@@ -120,6 +121,15 @@ export default function AdminHomePage({
               running: number(s.running),
               queued: number(s.queued),
             }),
+    },
+    {
+      key: "builders",
+      icon: (
+        <Server className={`${ICON} text-cyan-600 group-hover:text-cyan-700`} />
+      ),
+      href: pagePath("builders"),
+      open: () => onGo("builders"),
+      value: number(s.builders),
     },
     {
       key: "reports",

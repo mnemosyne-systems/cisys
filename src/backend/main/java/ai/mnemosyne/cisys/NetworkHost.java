@@ -11,6 +11,7 @@ package ai.mnemosyne.cisys;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import java.time.Instant;
+import java.util.List;
 
 /**
  * A destination build steps may reach through the egress proxy, managed by admins under Settings
@@ -33,7 +34,10 @@ public class NetworkHost extends IdentifiedEntity {
 
   /** All hosts as one allowlist. A stored host that no longer validates fails the build. */
   static NetworkAllowlist allowlist() {
-    return NetworkAllowlist.of(
-        NetworkHost.<NetworkHost>listAll().stream().map(h -> h.host).toList());
+    List<String> hosts = NetworkHost.<NetworkHost>listAll().stream().map(h -> h.host).toList();
+    if (EgressProxy.allowLoopbackForTests) {
+      return NetworkAllowlist.ofTestLoopbackHosts(hosts);
+    }
+    return NetworkAllowlist.of(hosts);
   }
 }

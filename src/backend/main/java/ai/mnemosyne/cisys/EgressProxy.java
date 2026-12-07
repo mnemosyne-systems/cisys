@@ -107,6 +107,15 @@ final class EgressProxy implements AutoCloseable {
   /** Destinations already reported as connected, so each appears in the build log once. */
   private final Set<String> reached = ConcurrentHashMap.newKeySet();
 
+  /**
+   * Test-only switch for the allowlist E2E. It is deliberately not a configuration property, so a
+   * deployment cannot enable it; only same-package tests set it.
+   */
+  static volatile boolean allowLoopbackForTests;
+
+  /** Test-only port the loopback test server listens on; 0 outside tests. */
+  static volatile int loopbackTestPort;
+
   private ServerSocketChannel server;
   private boolean created;
   private volatile boolean closed;
@@ -325,10 +334,13 @@ final class EgressProxy implements AutoCloseable {
     if (!policy.allowlist().allowsHost(target.host())) {
       throw new Denied("403 Forbidden", "host not allowed");
     }
-    if (policy.deniedHosts().contains(target.host())) {
+    InetAddress hostLiteral = NetworkAllowlist.literal(target.host());
+    boolean loopbackHostTest =
+        allowLoopbackForTests && hostLiteral != null && hostLiteral.isLoopbackAddress();
+    if (!loopbackHostTest && policy.deniedHosts().contains(target.host())) {
       throw new Denied("403 Forbidden", "protected destination");
     }
-    InetAddress literal = NetworkAllowlist.literal(target.host());
+    InetAddress literal = hostLiteral;
     InetAddress[] addresses;
     if (literal != null) {
       addresses = new InetAddress[] {literal};
@@ -348,8 +360,10 @@ final class EgressProxy implements AutoCloseable {
       if (address == null) {
         throw new Denied("502 Bad Gateway", "could not be resolved");
       }
-      if (NetworkAllowlist.isProtected(address)
-          || policy.deniedAddresses().contains(unwrapped(address))) {
+      boolean loopbackTest = allowLoopbackForTests && address.isLoopbackAddress();
+      if (!loopbackTest
+          && (NetworkAllowlist.isProtected(address)
+              || policy.deniedAddresses().contains(unwrapped(address)))) {
         throw new Denied("403 Forbidden", "protected destination");
       }
     }

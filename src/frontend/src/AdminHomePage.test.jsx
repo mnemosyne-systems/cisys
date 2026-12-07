@@ -24,6 +24,7 @@ const summary = {
   builds: 120,
   auditEvents: 57,
   articles: 5,
+  builders: 2,
   instanceName: "cisys",
 };
 
@@ -57,6 +58,7 @@ describe("AdminHomePage", () => {
       "Users",
       "Audit",
       "Queue",
+      "Builders",
       "Reports",
       "Settings",
       "Articles",
@@ -85,6 +87,8 @@ describe("AdminHomePage", () => {
 
     fireEvent.click(screen.getByRole("link", { name: /^Queue/ }));
     expect(onGo).toHaveBeenCalledWith("queue");
+    fireEvent.click(screen.getByRole("link", { name: /^Builders/ }));
+    expect(onGo).toHaveBeenCalledWith("builders");
     fireEvent.click(screen.getByRole("link", { name: /^Manual/ }));
     expect(onOpenManual).toHaveBeenCalledWith("intro");
     fireEvent.click(screen.getByRole("link", { name: /^Articles/ }));
@@ -96,6 +100,6 @@ describe("AdminHomePage", () => {
     expect((await screen.findByRole("alert")).textContent).toBe(
       "Request failed",
     );
-    expect(screen.getAllByRole("link").length).toBe(9);
+    expect(screen.getAllByRole("link").length).toBe(10);
   });
 });

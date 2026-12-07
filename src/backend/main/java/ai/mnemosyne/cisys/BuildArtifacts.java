@@ -46,6 +46,9 @@ public class BuildArtifacts {
 
   @Inject DataSource dataSource;
 
+  /** A build already has its one artifact archive; a repeated upload must not add more. */
+  static final class AlreadyStored extends RuntimeException {}
+
   /** One stored file. */
   public record Info(Long id, String name, String path, long size, String sha256) {}
 
@@ -65,6 +68,10 @@ public class BuildArtifacts {
         .timeout(STORE_TIMEOUT_SECONDS)
         .call(() -> {
           try (Connection c = dataSource.getConnection()) {
+            lockBuild(c, buildId);
+            if (artifactCount(c, buildId) > 0) {
+              throw new AlreadyStored();
+            }
             LargeObjectManager lom = largeObjects(c);
             Instant now = Instant.now();
             ArtifactArchive.Result r =
@@ -124,6 +131,27 @@ public class BuildArtifacts {
       p.setLength(p.length() - "[^/]*".length());
     }
     return Pattern.compile(p + "(/.*)?");
+  }
+
+  /**
+   * Serializes the one-artifact-archive check for a build without locking the build row, so a slow
+   * upload cannot block completion or the reaper.
+   */
+  private static void lockBuild(Connection c, long buildId) throws SQLException {
+    try (PreparedStatement s = c.prepareStatement("select pg_advisory_xact_lock(?)")) {
+      s.setLong(1, buildId);
+      s.execute();
+    }
+  }
+
+  private static long artifactCount(Connection c, long buildId) throws SQLException {
+    try (PreparedStatement s =
+        c.prepareStatement("select count(*) from buildartifact where buildid = ?")) {
+      s.setLong(1, buildId);
+      try (ResultSet r = s.executeQuery()) {
+        return r.next() ? r.getLong(1) : 0;
+      }
+    }
   }
 
   private static void insert(

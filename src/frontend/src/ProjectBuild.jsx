@@ -32,10 +32,12 @@ import BuildArtifacts from "./BuildArtifacts";
 import { BuildLogPanel } from "./BuildLogView";
 import {
   duration,
+  locationLabel,
   pullRequestKind,
   pullRequestLabel,
   startedAt,
   triggerLabel,
+  waitingForRemoteBuilder,
 } from "./build-format";
 import { formatDateTime } from "./i18n";
 
@@ -279,6 +281,11 @@ export default function ProjectBuild({
           {error}
         </div>
       )}
+      {waitingForRemoteBuilder(build) && (
+        <div className="success-message" role="status">
+          Waiting for a remote builder to claim this build.
+        </div>
+      )}
       <Card className="project-card">
         <CardHeader>
           <CardTitle className="build-title">
@@ -300,6 +307,23 @@ export default function ProjectBuild({
               <>
                 <dt>Trigger actor</dt>
                 <dd>{build.triggerActor}</dd>
+              </>
+            )}
+            <dt>Location</dt>
+            <dd>{locationLabel(build.location)}</dd>
+            {build.location === "REMOTE" && (
+              <>
+                <dt>Builder</dt>
+                <dd>
+                  {build.builderDisplayName ||
+                    (build.status === "QUEUED" ? "Not assigned yet" : "—")}
+                </dd>
+              </>
+            )}
+            {build.failureReason && (
+              <>
+                <dt>Failure reason</dt>
+                <dd>{build.failureReason}</dd>
               </>
             )}
             {build.pullRequest != null && (
