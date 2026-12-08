@@ -31,13 +31,12 @@ class BuildLimitsTest {
             "--cpu-period=100000",
             "--cpu-quota=200000",
             "--ulimit=nproc=256:256"),
-        BuildRunner.resourceLimits(LIMITS[2], LIMITS[3], LIMITS[4]));
+        BuildRuntime.resourceLimits(LIMITS[2], LIMITS[3], LIMITS[4]));
   }
 
   @Test
   void podmanBuildKeepsItsRuntimeFlags() {
-    BuildRunner runner = new BuildRunner();
-    runner.runtime = "podman";
+    BuildRuntime runner = new BuildRuntime("podman", BuildRuntime::command);
     List<String> build =
         runner.buildCommand(Path.of("/tmp/Containerfile"), "cisys-build-1", LIMITS);
     assertEquals("podman", build.get(0));
@@ -46,13 +45,12 @@ class BuildLimitsTest {
     assertTrue(build.contains("--layers=false"), build.toString());
     assertTrue(build.contains("--security-opt=no-new-privileges"), build.toString());
     assertFalse(build.contains("--network=none"), build.toString());
-    assertTrue(build.containsAll(BuildRunner.resourceLimits(1024, 2, 256)), build.toString());
+    assertTrue(build.containsAll(BuildRuntime.resourceLimits(1024, 2, 256)), build.toString());
   }
 
   @Test
   void dockerBuildUsesOnlyFlagsTheLegacyBuilderAccepts() {
-    BuildRunner runner = new BuildRunner();
-    runner.runtime = "docker";
+    BuildRuntime runner = new BuildRuntime("docker", BuildRuntime::command);
     List<String> build =
         runner.buildCommand(Path.of("/tmp/Containerfile"), "cisys-build-1", LIMITS);
     assertEquals("docker", build.get(0));
@@ -61,20 +59,21 @@ class BuildLimitsTest {
     assertFalse(build.contains("--layers=false"), build.toString());
     assertFalse(build.contains("--security-opt=no-new-privileges"), build.toString());
     assertTrue(build.contains("--force-rm"), build.toString());
-    assertTrue(build.containsAll(BuildRunner.resourceLimits(1024, 2, 256)), build.toString());
+    assertTrue(build.containsAll(BuildRuntime.resourceLimits(1024, 2, 256)), build.toString());
   }
 
   @Test
   void dockerBuildsDisableBuildKit() {
-    assertEquals("0", BuildRunner.LEGACY_BUILDER.get("DOCKER_BUILDKIT"));
-    assertEquals(java.util.Set.of("DOCKER_BUILDKIT"), BuildRunner.LEGACY_BUILDER.keySet());
+    assertEquals("0", BuildRuntime.LEGACY_BUILDER.get("DOCKER_BUILDKIT"));
+    assertEquals(java.util.Set.of("DOCKER_BUILDKIT"), BuildRuntime.LEGACY_BUILDER.keySet());
   }
 
   @Test
   void theSecondDockerStageSharesTheBuildBudget() {
-    assertTrue(BuildRunner.remainingSeconds(System.nanoTime()) >= 1);
+    assertTrue(BuildRuntime.remainingSeconds(System.nanoTime()) >= 1);
     assertTrue(
-        BuildRunner.remainingSeconds(System.nanoTime() + java.time.Duration.ofSeconds(30).toNanos())
+        BuildRuntime.remainingSeconds(
+                System.nanoTime() + java.time.Duration.ofSeconds(30).toNanos())
             > 1);
   }
 
@@ -92,8 +91,8 @@ class BuildLimitsTest {
           + " ---> Removed intermediate container c448618b7d3d\n"
           + "The command '/bin/sh -c exit 3' returned a non-zero code: 3\n";
 
-  private static BuildRunner.StepImages feed(String output, ByteArrayOutputStream log) {
-    BuildRunner.StepImages images = new BuildRunner.StepImages(log::write);
+  private static BuildRuntime.StepImages feed(String output, ByteArrayOutputStream log) {
+    BuildRuntime.StepImages images = new BuildRuntime.StepImages(log::write);
     byte[] bytes = output.getBytes(StandardCharsets.UTF_8);
     // In two pieces, split inside a line, as the reader may deliver it.
     int half = output.indexOf("2583e1") + 3;
@@ -120,21 +119,19 @@ class BuildLimitsTest {
     assertNull(feed(firstStepFails, new ByteArrayOutputStream()).last());
   }
 
-  private static BuildRunner runnerWithDangling(String dangling, List<List<String>> calls) {
-    BuildRunner runner = new BuildRunner();
-    runner.runtime = "docker";
-    runner.commands =
+  private static BuildRuntime runtimeWithDangling(String dangling, List<List<String>> calls) {
+    return new BuildRuntime(
+        "docker",
         (args, timeout, limit) -> {
           calls.add(args);
-          return new BuildRunner.Result(0, false, args.get(1).equals("images") ? dangling : "");
-        };
-    return runner;
+          return new BuildRuntime.Result(0, false, args.get(1).equals("images") ? dangling : "");
+        });
   }
 
   @Test
   void danglingStepImageIsRemoved() {
     List<List<String>> calls = new ArrayList<>();
-    runnerWithDangling(
+    runtimeWithDangling(
             "sha256:2583e14c37215b851fabe3d79b10497318132d2b0489b6bf8d2d919c274a3b92\n", calls)
         .removeStepImage(feed(FAILED_STEP, new ByteArrayOutputStream()));
     assertEquals(List.of("docker", "rmi", "2583e14c3721"), calls.get(calls.size() - 1));
@@ -143,7 +140,7 @@ class BuildLimitsTest {
   @Test
   void stepImageInUseIsKept() {
     List<List<String>> calls = new ArrayList<>();
-    runnerWithDangling(
+    runtimeWithDangling(
             "sha256:9999999999995b851fabe3d79b10497318132d2b0489b6bf8d2d919c274a3b92\n", calls)
         .removeStepImage(feed(FAILED_STEP, new ByteArrayOutputStream()));
     assertFalse(calls.stream().anyMatch(c -> c.get(1).equals("rmi")), calls.toString());
@@ -152,9 +149,9 @@ class BuildLimitsTest {
   @Test
   void passingOrUnstartedBuildRunsNothing() {
     List<List<String>> calls = new ArrayList<>();
-    BuildRunner runner = runnerWithDangling("", calls);
-    runner.removeStepImage(null);
-    runner.removeStepImage(new BuildRunner.StepImages((b, o, l) -> {}));
+    BuildRuntime runtime = runtimeWithDangling("", calls);
+    runtime.removeStepImage(null);
+    runtime.removeStepImage(new BuildRuntime.StepImages((b, o, l) -> {}));
     assertTrue(calls.isEmpty(), calls.toString());
   }
 }

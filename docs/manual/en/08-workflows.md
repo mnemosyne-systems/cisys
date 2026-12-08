@@ -253,7 +253,7 @@ Never put secrets in a workflow file, because each build stores the file and sho
 
 ## Build reports
 
-A workflow can ask for reports, which run after the jobs against the build's checkout. A report never changes the build's status: a report that fails or times out is noted in the build log and the build keeps its result. Each report is a tab on the build page, labelled with its `name`, which must be unique in the workflow. Output is kept up to 1 MiB, and a report is stopped after 10 minutes.
+A workflow can ask for reports, which run after the jobs against the build's checkout. A report never changes the build's status: a report that fails or times out is noted in the build log and the build keeps its result. Each report is a tab on the build page, labelled with its `name`, which must be unique in the workflow. Output is kept up to 1 MiB, and a report is stopped after 10 minutes. Report programs run on the cisys server with its plugins and database, so a remote build does not run them and has no report tabs.
 
 ```yaml
 reports:

@@ -21,6 +21,7 @@
     "teams": "Teams",
     "audit": "Audit",
     "queue": "Queue",
+    "builders": "Builders",
     "reports": "Reports",
     "settings": "Settings",
     "toggleDarkMode": "Toggle dark mode",

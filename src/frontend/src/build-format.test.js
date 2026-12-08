@@ -9,9 +9,11 @@
 import { describe, expect, it } from "vitest";
 import {
   buildPath,
+  locationLabel,
   pullRequestKind,
   pullRequestLabel,
   triggerLabel,
+  waitingForRemoteBuilder,
 } from "./build-format";
 
 describe("build-format", () => {
@@ -40,5 +42,25 @@ describe("build-format", () => {
       "/demo/feature%2Flogin/build/7",
     );
     expect(buildPath("demo", "", 7)).toBe("/demo/~/build/7");
+  });
+
+  it("labels a build location", () => {
+    expect(locationLabel("LOCAL")).toBe("Local");
+    expect(locationLabel("REMOTE")).toBe("Remote");
+    expect(locationLabel(null)).toBe("Local");
+    expect(locationLabel("OTHER")).toBe("Local");
+  });
+
+  it("recognises a remote build waiting for a builder", () => {
+    expect(
+      waitingForRemoteBuilder({ location: "REMOTE", status: "QUEUED" }),
+    ).toBe(true);
+    expect(
+      waitingForRemoteBuilder({ location: "LOCAL", status: "QUEUED" }),
+    ).toBe(false);
+    expect(
+      waitingForRemoteBuilder({ location: "REMOTE", status: "RUNNING" }),
+    ).toBe(false);
+    expect(waitingForRemoteBuilder({})).toBe(false);
   });
 });

@@ -55,6 +55,7 @@ public class ProjectResource {
   @Inject ProjectAccess access;
   @Inject AuditService audit;
   @Inject TeamMemberService teamMembers;
+  @Inject RemoteEligibility remoteEligibility;
 
   private JsonWebToken token() {
     if (identity.getPrincipal() instanceof JsonWebToken jwt) {
@@ -102,11 +103,12 @@ public class ProjectResource {
           "settings",
           "profile",
           "audit",
-          "queue");
+          "queue",
+          "builders");
 
   static final String RESERVED_RULE =
       "The project names manual, articles, home, images, users, reports, settings, profile,"
-          + " audit and queue are reserved";
+          + " audit, queue and builders are reserved";
 
   /** A project to create. */
   public record CreateProject(
@@ -116,13 +118,14 @@ public class ProjectResource {
       String credentialRef,
       Long teamId) {}
 
-  /** The new values of a project. A null {@code cache}, from an older client, keeps it. */
+  /** The new values of a project. Optional null fields, as from older clients, keep the value. */
   public record UpdateProject(
       String name,
       String repositoryUrl,
       boolean privateRepository,
       String credentialRef,
-      Boolean cache) {}
+      Boolean cache,
+      String buildLocation) {}
 
   /** A requested project-team assignment; null clears the project's team. */
   public record TeamAssignment(Long teamId) {}
@@ -142,7 +145,8 @@ public class ProjectResource {
       @JsonInclude(JsonInclude.Include.NON_NULL) String credentialRef,
       Long teamId,
       @JsonInclude(JsonInclude.Include.NON_NULL) String teamName,
-      boolean cache) {}
+      boolean cache,
+      Build.Location buildLocation) {}
 
   private ProjectResponse response(Project p) {
     return response(p, null);
@@ -163,7 +167,8 @@ public class ProjectResource {
         admin ? p.credentialRef : null,
         p.teamId,
         name,
-        p.cache);
+        p.cache,
+        p.buildLocation);
   }
 
   private static Map<Long, String> teamNames(List<Project> projects) {
@@ -442,6 +447,18 @@ public class ProjectResource {
           "CISYS_GIT_ALLOWED_NETWORKS",
           "CISYS_GIT_INSECURE_TLS_HOSTS");
 
+  /** A project's build location; null keeps the stored value on update. */
+  static Build.Location buildLocation(String value) {
+    if (value == null) {
+      return null;
+    }
+    String normalized = value.trim();
+    if (!normalized.equalsIgnoreCase("LOCAL") && !normalized.equalsIgnoreCase("REMOTE")) {
+      throw badRequest("Build location must be LOCAL or REMOTE");
+    }
+    return Build.Location.valueOf(normalized.toUpperCase(Locale.ROOT));
+  }
+
   /** The reference must name an environment variable; the token itself is never stored. */
   static String credential(boolean privateRepository, String reference) {
     if (reference == null || reference.isBlank()) {
@@ -563,6 +580,7 @@ public class ProjectResource {
     } catch (IllegalArgumentException e) {
       throw badRequest(e.getMessage());
     }
+    Build.Location buildLocation = buildLocation(input.buildLocation());
     // Exclude the current project from the uniqueness checks.
     if (Project.count("lower(name) = ?1 and id <> ?2", name.toLowerCase(Locale.ROOT), id) > 0) {
       throw conflict("A project with this name already exists");
@@ -589,6 +607,19 @@ public class ProjectResource {
     String previousUrl = p.repositoryUrl;
     boolean previousPrivate = p.privateRepository;
     String previousCredential = p.credentialRef;
+    Build.Location previousLocation = p.buildLocation;
+    // Refuse a remote location the server cannot currently serve, rather than queueing builds no
+    // builder may ever claim. A request that does not touch the location keeps working on a
+    // project left remote by an earlier configuration.
+    Build.Location effectiveLocation = buildLocation != null ? buildLocation : p.buildLocation;
+    boolean becomingPrivate = input.privateRepository() && !p.privateRepository;
+    if (effectiveLocation == Build.Location.REMOTE
+        && (buildLocation == Build.Location.REMOTE || becomingPrivate)) {
+      String reason = remoteEligibility.reason(input.privateRepository());
+      if (reason != null) {
+        throw badRequest(reason);
+      }
+    }
     // Authorize against the locked project. A concurrent change that attached a different team
     // after the read above would otherwise be checked against the wrong team, so refuse and let the
     // caller retry, which re-runs the check on fresh state.
@@ -622,6 +653,9 @@ public class ProjectResource {
     if (input.cache() != null) {
       p.cache = input.cache();
     }
+    if (buildLocation != null) {
+      p.buildLocation = buildLocation;
+    }
     if (admin) {
       p.credentialRef = credential(input.privateRepository(), input.credentialRef());
     } else if (urlChanged || !input.privateRepository()) {
@@ -650,6 +684,9 @@ public class ProjectResource {
     if (previousPrivate != p.privateRepository) {
       changed.add("privateRepository");
     }
+    if (previousLocation != p.buildLocation) {
+      changed.add("buildLocation");
+    }
     if (!changed.isEmpty()) {
       audit.success(
           AuditAction.PROJECT_UPDATE,
@@ -673,6 +710,10 @@ public class ProjectResource {
               previousPrivate,
               "privateRepositoryAfter",
               p.privateRepository,
+              "buildLocationBefore",
+              previousLocation,
+              "buildLocationAfter",
+              p.buildLocation,
               "repositoryChanged",
               urlChanged));
     }

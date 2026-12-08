@@ -55,6 +55,7 @@ import SettingsPanel from "./SettingsPanel";
 import UsersPage from "./UsersPage";
 import AuditPanel from "./AuditPanel";
 import QueuePanel from "./QueuePanel";
+import BuildersPanel from "./BuildersPanel";
 import BuildStatistics from "./BuildStatistics";
 import PublicHome from "./PublicHome";
 import PublicStats from "./PublicStats";
@@ -467,7 +468,8 @@ function AppPage() {
       ((page === "images" ||
         page === "settings" ||
         page === "audit" ||
-        page === "queue") &&
+        page === "queue" ||
+        page === "builders") &&
         !admin) ||
       (page === "reports" && !lead) ||
       (page === "users" && !canViewTeams)
@@ -655,6 +657,16 @@ function AppPage() {
                 {t("nav.queue")}
               </button>
             )}
+            {user.roles.includes("admin") && (
+              <button
+                type="button"
+                className="nav-link"
+                aria-current={onPage("builders") ? "page" : undefined}
+                onClick={() => go("builders")}
+              >
+                {t("nav.builders")}
+              </button>
+            )}
             {canCreate && (
               <button
                 type="button"
@@ -822,6 +834,8 @@ function AppPage() {
         <AuditPanel api={api} />
       ) : page === "queue" && user.roles.includes("admin") ? (
         <QueuePanel api={api} onOpenBuild={openBuild} />
+      ) : page === "builders" && user.roles.includes("admin") ? (
+        <BuildersPanel api={api} />
       ) : (
         <main id="projects" className="page-container">
           <PageHeader

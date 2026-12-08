@@ -41,7 +41,16 @@ class AuditCoverageTest {
       Set.of(
           "ai.mnemosyne.cisys.BuildCommentResource#create",
           "ai.mnemosyne.cisys.BuildCommentResource#update",
-          "ai.mnemosyne.cisys.BuildCommentResource#delete");
+          "ai.mnemosyne.cisys.BuildCommentResource#delete",
+          // High-frequency builder liveness calls; recording every heartbeat/lease would flood the
+          // audit log. State-changing builder calls (claim/started/complete/release) are audited.
+          "ai.mnemosyne.cisys.BuilderResource#heartbeat",
+          "ai.mnemosyne.cisys.BuilderResource#lease",
+          // Log chunks arrive often; the completion audit and the log.incomplete event cover the
+          // security-relevant outcomes.
+          "ai.mnemosyne.cisys.BuilderResource#log",
+          // Artifact bytes are stored best-effort; completion carries the result.
+          "ai.mnemosyne.cisys.BuilderResource#artifacts");
 
   @Test
   void everyMutatingEndpointIsAuditedOrAllowlisted() throws Exception {

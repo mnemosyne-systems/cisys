@@ -40,7 +40,29 @@ Admins, the project's creator and whoever started a build can cancel it while it
 
 ## Build queue
 
-Admins see every running and queued build of all projects under **Queue**: the position in the claim order, the project, who requested it, and how long it has waited or run. The page refreshes every five seconds. **Cancel** cancels one build like its build page does. **Cancel all queued for project** cancels that project's queued builds in one step and leaves its running build alone; each cancelled build is recorded as its own `build.cancel` audit event with `bulk` set.
+Admins see every running and queued build of all projects under **Queue**: the position in the claim order, the project, who requested it, and how long it has waited or run. Each row also says whether the build is `local`, `remote · <builder>` or `remote · waiting for a builder`. The page refreshes every five seconds. **Cancel** cancels one build like its build page does, including a remote build. **Cancel all queued for project** cancels that project's queued builds in one step and leaves its running build alone; each cancelled build is recorded as its own `build.cancel` audit event with `bulk` set.
+
+## Remote builders
+
+A project builds on the cisys server by default. An administrator or the project's `LEAD` can choose **Remote** under **Build location** in the project settings. Remote builds run on an enrolled builder host; pull request builds always stay local, and a build that is already queued or running keeps the location it was submitted with. Remote execution needs `cisys.builders.enabled`; private projects are served to a builder only when `allow-private-projects` is also on. The server rejects saving **Remote** when builders are disabled or the project may not use them, and fails any queued remote build that becomes ineligible after a configuration change with a short explanation instead of leaving it waiting forever. See **Run a builder agent** in `docs/BUILDING.md` and the wire protocol in `docs/BUILDER_PROTOCOL.md`.
+
+Admins manage builders under **Builders**, next to **Queue** in the header. **Add builder** asks for a unique name and 1–256 slots, then shows a single-use enrolment token once. The token expires after 24 hours; exchange it on the builder host with `POST /api/builder/enrol` and store the returned credential in a mode-600 file. The credential is never shown in this page, and the server never opens a connection to the builder: the agent polls the server.
+
+The list refreshes every five seconds and shows each builder's status, version, last-seen time and used slots:
+
+* `PENDING`: created, token not used yet.
+* `ONLINE`: heartbeating and claiming work.
+* `OFFLINE`: no recent heartbeat; restart the agent with the same credential.
+* `DRAINING`: running builds finish, but no new work is claimed. There is no undrain.
+* `REVOKED`: the credential was cleared and the builder cannot return.
+
+**Drain**, **Revoke** and **Delete** ask for confirmation. Revoking fails the builder's running builds and cannot be undone. **Delete** is disabled while the builder has running builds. All three actions are audited as `builder.*` events.
+
+A queued remote build shows **Waiting for a remote builder**, first on the build list and the build page, until a builder claims it. The build page and the build list then show its **Location**; the page also shows the **Builder** and, for a failed build, the **Failure reason** reported by the agent. Anonymous visitors to a public project page see the location and a sanitized failure reason but not the builder's name; signed-in readers see the detailed reason.
+
+Remote builds otherwise match local builds: the job carries the server's network ports, and the builder's egress proxy allows the same hosts and ports as a local build. Two features stay on the server. The build cache is not transferred to the builder, so a remote build neither reads nor writes it, and report plugins run and store their results on the server, so a remote build has no reports. Artifacts are still collected and uploaded normally.
+
+Disabling remote builders stops new claims and heartbeat tracking, but the server keeps reaping expired leases. A remote build that was running when the feature was disabled cannot renew its lease and is failed after the normal lease and grace windows instead of staying `RUNNING` forever. To let running builds finish normally, drain the builders and wait for their builds before disabling the feature.
 
 ## Re-run a build
 

@@ -35,6 +35,8 @@ import java.sql.PreparedStatement;
 import java.sql.SQLException;
 import java.util.UUID;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 @QuarkusTest
@@ -42,6 +44,23 @@ class ProjectResourceTest {
   @Inject RepositoryMirror mirrors;
   @Inject ProjectCredentials credentials;
   @Inject CredentialCipher cipher;
+  @Inject RemoteEligibility remoteEligibility;
+
+  private boolean configuredEnabled;
+  private boolean configuredAllowPrivate;
+
+  @BeforeEach
+  void captureRemoteEligibility() {
+    remoteEligibility = io.quarkus.arc.ClientProxy.unwrap(remoteEligibility);
+    configuredEnabled = remoteEligibility.enabled();
+    configuredAllowPrivate = remoteEligibility.allowPrivateProjects();
+  }
+
+  @AfterEach
+  void restoreRemoteEligibility() {
+    remoteEligibility.setEnabled(configuredEnabled);
+    remoteEligibility.setAllowPrivateProjects(configuredAllowPrivate);
+  }
 
   @ConfigProperty(name = "quarkus.datasource.jdbc.url")
   String jdbcUrl;
@@ -328,7 +347,9 @@ class ProjectResourceTest {
           "settings",
           "Images",
           "audit",
-          "queue"
+          "queue",
+          "builders",
+          "Builders"
         }) {
       given()
           .contentType("application/json")
@@ -848,6 +869,316 @@ class ProjectResourceTest {
             equalTo(RepositoryUrls.normalize(updatedUrl)),
             "privateRepository",
             equalTo(false));
+  }
+
+  @Test
+  @TestSecurity(user = "lead", roles = "lead")
+  @JwtSecurity(claims = {@Claim(key = "sub", value = "lead-id")})
+  void createDefaultsToLocalBuildLocation() {
+    String name = "local-" + java.util.UUID.randomUUID();
+    given()
+        .contentType("application/json")
+        .body(
+            "{\"name\":\""
+                + name
+                + "\",\"repositoryUrl\":\"https://github.com/org/"
+                + name
+                + ".git\",\"privateRepository\":false}")
+        .when()
+        .post("/api/projects")
+        .then()
+        .statusCode(201)
+        .body("buildLocation", equalTo("LOCAL"));
+    Project stored =
+        QuarkusTransaction.requiringNew()
+            .call(() -> Project.<Project>find("name", name).firstResult());
+    assertEquals(Build.Location.LOCAL, stored.buildLocation);
+  }
+
+  @Test
+  @TestSecurity(user = "lead", roles = "lead")
+  @JwtSecurity(claims = {@Claim(key = "sub", value = "lead-id")})
+  void ownerSetsRemoteBuildLocationAndAnOlderClientKeepsIt() {
+    Long id = project("lead-id", false);
+    String name = "remote-" + id;
+    String url = "https://github.com/org/remote-" + java.util.UUID.randomUUID() + ".git";
+    given()
+        .contentType("application/json")
+        .body(
+            "{\"name\":\""
+                + name
+                + "\",\"repositoryUrl\":\""
+                + url
+                + "\",\"privateRepository\":false,\"buildLocation\":\"REMOTE\"}")
+        .when()
+        .put("/api/projects/" + id)
+        .then()
+        .statusCode(200)
+        .body("buildLocation", equalTo("REMOTE"));
+    assertEquals(
+        Build.Location.REMOTE,
+        QuarkusTransaction.requiringNew().call(() -> Project.<Project>findById(id).buildLocation));
+
+    // An older client sends no buildLocation; the stored value must survive the round trip.
+    given()
+        .contentType("application/json")
+        .body(
+            "{\"name\":\""
+                + name
+                + "\",\"repositoryUrl\":\""
+                + url
+                + "\",\"privateRepository\":false}")
+        .when()
+        .put("/api/projects/" + id)
+        .then()
+        .statusCode(200)
+        .body("buildLocation", equalTo("REMOTE"));
+    assertEquals(
+        Build.Location.REMOTE,
+        QuarkusTransaction.requiringNew().call(() -> Project.<Project>findById(id).buildLocation));
+  }
+
+  @Test
+  @TestSecurity(user = "admin", roles = "admin")
+  @JwtSecurity(claims = {@Claim(key = "sub", value = "admin-id")})
+  void adminSetsRemoteBuildLocationOnAnotherProject() {
+    Long id = project("other-id", false);
+    String name = "admin-remote-" + id;
+    String url = "https://github.com/org/admin-remote-" + java.util.UUID.randomUUID() + ".git";
+    given()
+        .contentType("application/json")
+        .body(
+            "{\"name\":\""
+                + name
+                + "\",\"repositoryUrl\":\""
+                + url
+                + "\",\"privateRepository\":false,\"buildLocation\":\"remote\"}")
+        .when()
+        .put("/api/projects/" + id)
+        .then()
+        .statusCode(200)
+        .body("buildLocation", equalTo("REMOTE"));
+    assertEquals(
+        Build.Location.REMOTE,
+        QuarkusTransaction.requiringNew().call(() -> Project.<Project>findById(id).buildLocation));
+  }
+
+  @Test
+  @TestSecurity(user = "lead", roles = "lead")
+  @JwtSecurity(claims = {@Claim(key = "sub", value = "lead-id")})
+  void remoteIsRejectedWhenBuildersAreDisabled() {
+    remoteEligibility.setEnabled(false);
+    Long id = project("lead-id", false);
+    given()
+        .contentType("application/json")
+        .body(
+            "{\"name\":\"disabled-"
+                + id
+                + "\",\"repositoryUrl\":\"https://github.com/org/disabled-"
+                + UUID.randomUUID()
+                + ".git\",\"privateRepository\":false,\"buildLocation\":\"REMOTE\"}")
+        .when()
+        .put("/api/projects/" + id)
+        .then()
+        .statusCode(400)
+        .body("error", containsString("disabled"));
+    assertEquals(
+        Build.Location.LOCAL,
+        QuarkusTransaction.requiringNew().call(() -> Project.<Project>findById(id).buildLocation));
+  }
+
+  @Test
+  @TestSecurity(user = "lead", roles = "lead")
+  @JwtSecurity(claims = {@Claim(key = "sub", value = "lead-id")})
+  void remoteIsRejectedForAPrivateProjectWhenPrivateRemoteBuildsAreOff() {
+    remoteEligibility.setAllowPrivateProjects(false);
+    Long id = project("lead-id", true);
+    given()
+        .contentType("application/json")
+        .body(
+            "{\"name\":\"private-"
+                + id
+                + "\",\"repositoryUrl\":\"https://github.com/org/private-"
+                + UUID.randomUUID()
+                + ".git\",\"privateRepository\":true,\"buildLocation\":\"REMOTE\"}")
+        .when()
+        .put("/api/projects/" + id)
+        .then()
+        .statusCode(400)
+        .body("error", containsString("Private projects"));
+    assertEquals(
+        Build.Location.LOCAL,
+        QuarkusTransaction.requiringNew().call(() -> Project.<Project>findById(id).buildLocation));
+  }
+
+  @Test
+  @TestSecurity(user = "lead", roles = "lead")
+  @JwtSecurity(claims = {@Claim(key = "sub", value = "lead-id")})
+  void aPrivateProjectMayUseRemoteWhenPrivateRemoteBuildsAreAllowed() {
+    remoteEligibility.setAllowPrivateProjects(true);
+    Long id = project("lead-id", true);
+    given()
+        .contentType("application/json")
+        .body(
+            "{\"name\":\"allowed-"
+                + id
+                + "\",\"repositoryUrl\":\"https://github.com/org/allowed-"
+                + UUID.randomUUID()
+                + ".git\",\"privateRepository\":true,\"buildLocation\":\"REMOTE\"}")
+        .when()
+        .put("/api/projects/" + id)
+        .then()
+        .statusCode(200)
+        .body("buildLocation", equalTo("REMOTE"));
+  }
+
+  @Test
+  @TestSecurity(user = "lead", roles = "lead")
+  @JwtSecurity(claims = {@Claim(key = "sub", value = "lead-id")})
+  void anUnrelatedEditKeepsARemoteProjectWhenBuildersBecomeDisabled() {
+    Long id = project("lead-id", false);
+    String url = "https://github.com/org/keep-" + UUID.randomUUID() + ".git";
+    given()
+        .contentType("application/json")
+        .body(
+            "{\"name\":\"keep-"
+                + id
+                + "\",\"repositoryUrl\":\""
+                + url
+                + "\",\"privateRepository\":false,\"buildLocation\":\"REMOTE\"}")
+        .when()
+        .put("/api/projects/" + id)
+        .then()
+        .statusCode(200);
+
+    remoteEligibility.setEnabled(false);
+    // A build-location-free update, as an older client sends, must not break an existing project.
+    given()
+        .contentType("application/json")
+        .body(
+            "{\"name\":\"kept-"
+                + id
+                + "\",\"repositoryUrl\":\""
+                + url
+                + "\",\"privateRepository\":false}")
+        .when()
+        .put("/api/projects/" + id)
+        .then()
+        .statusCode(200)
+        .body("buildLocation", equalTo("REMOTE"));
+  }
+
+  @Test
+  @TestSecurity(user = "admin", roles = "admin")
+  @JwtSecurity(claims = {@Claim(key = "sub", value = "admin-id")})
+  void makingARemoteProjectPrivateIsRejectedWhenPrivateRemoteBuildsAreOff() {
+    Long id = project("admin-id", false);
+    String url = "https://github.com/org/makeprivate-" + UUID.randomUUID() + ".git";
+    given()
+        .contentType("application/json")
+        .body(
+            "{\"name\":\"makeprivate-"
+                + id
+                + "\",\"repositoryUrl\":\""
+                + url
+                + "\",\"privateRepository\":false,\"buildLocation\":\"REMOTE\"}")
+        .when()
+        .put("/api/projects/" + id)
+        .then()
+        .statusCode(200);
+
+    remoteEligibility.setAllowPrivateProjects(false);
+    given()
+        .contentType("application/json")
+        .body(
+            "{\"name\":\"makeprivate-"
+                + id
+                + "\",\"repositoryUrl\":\""
+                + url
+                + "\",\"privateRepository\":true}")
+        .when()
+        .put("/api/projects/" + id)
+        .then()
+        .statusCode(400)
+        .body("error", containsString("Private projects"));
+
+    Project stored = QuarkusTransaction.requiringNew().call(() -> Project.findById(id));
+    assertFalse(stored.privateRepository, "a rejected update must not change the project");
+    assertEquals(Build.Location.REMOTE, stored.buildLocation);
+  }
+
+  @Test
+  @TestSecurity(user = "lead", roles = "lead")
+  @JwtSecurity(claims = {@Claim(key = "sub", value = "lead-id")})
+  void leadCannotChangeAnotherProjectsBuildLocation() {
+    Long id = project("other-id", false);
+    given()
+        .contentType("application/json")
+        .body(
+            "{\"name\":\"hijacked\",\"repositoryUrl\":\"https://github.com/other/repository.git\",\"privateRepository\":false,\"buildLocation\":\"REMOTE\"}")
+        .when()
+        .put("/api/projects/" + id)
+        .then()
+        .statusCode(403);
+    assertEquals(
+        Build.Location.LOCAL,
+        QuarkusTransaction.requiringNew().call(() -> Project.<Project>findById(id).buildLocation));
+  }
+
+  @Test
+  @TestSecurity(user = "member", roles = "member")
+  @JwtSecurity(claims = {@Claim(key = "sub", value = "member-id")})
+  void memberCannotChangeBuildLocation() {
+    Long id = project("lead-id", false);
+    given()
+        .contentType("application/json")
+        .body(
+            "{\"name\":\"hijacked\",\"repositoryUrl\":\"https://github.com/other/repository.git\",\"privateRepository\":false,\"buildLocation\":\"REMOTE\"}")
+        .when()
+        .put("/api/projects/" + id)
+        .then()
+        .statusCode(403);
+    assertEquals(
+        Build.Location.LOCAL,
+        QuarkusTransaction.requiringNew().call(() -> Project.<Project>findById(id).buildLocation));
+  }
+
+  @Test
+  @TestSecurity(user = "lead", roles = "lead")
+  @JwtSecurity(claims = {@Claim(key = "sub", value = "lead-id")})
+  void invalidBuildLocationIsRejectedAndWritesNothing() {
+    Long id = project("lead-id", false);
+    String name = "invalid-location-" + java.util.UUID.randomUUID();
+    String url = "https://github.com/org/" + name + ".git";
+    given()
+        .contentType("application/json")
+        .body(
+            "{\"name\":\""
+                + name
+                + "\",\"repositoryUrl\":\""
+                + url
+                + "\",\"privateRepository\":false,\"buildLocation\":\"CLUSTER\"}")
+        .when()
+        .put("/api/projects/" + id)
+        .then()
+        .statusCode(400)
+        .body("error", containsString("LOCAL or REMOTE"));
+    given()
+        .contentType("application/json")
+        .body(
+            "{\"name\":\""
+                + name
+                + "\",\"repositoryUrl\":\""
+                + url
+                + "\",\"privateRepository\":false,\"buildLocation\":\" \"}")
+        .when()
+        .put("/api/projects/" + id)
+        .then()
+        .statusCode(400)
+        .body("error", containsString("LOCAL or REMOTE"));
+    assertEquals(
+        Build.Location.LOCAL,
+        QuarkusTransaction.requiringNew().call(() -> Project.<Project>findById(id).buildLocation));
   }
 
   @Test

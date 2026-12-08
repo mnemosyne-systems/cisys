@@ -66,7 +66,18 @@ public enum AuditAction {
   BUILD_RERUN("build.rerun"),
   BUILD_PIN("build.pin"),
   BUILD_UNPIN("build.unpin"),
-  BUILD_CANCEL("build.cancel");
+  BUILD_CANCEL("build.cancel"),
+  BUILDER_CREATE("builder.create"),
+  BUILDER_ENROL("builder.enrol"),
+  BUILDER_ENROLMENT_CREATE("builder.enrolment.create"),
+  BUILDER_DRAIN("builder.drain"),
+  BUILDER_REVOKE("builder.revoke"),
+  BUILDER_DELETE("builder.delete"),
+  BUILDER_CLAIM("builder.claim"),
+  BUILDER_STARTED("builder.started"),
+  BUILDER_COMPLETE("builder.complete"),
+  BUILDER_LOG_INCOMPLETE("builder.log.incomplete"),
+  BUILDER_RELEASE("builder.release");
 
   private final String code;
 

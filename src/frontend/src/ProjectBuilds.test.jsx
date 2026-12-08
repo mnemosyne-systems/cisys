@@ -140,3 +140,69 @@ describe("ProjectBuilds tabs", () => {
     await waitFor(() => expect(onNotFound).toHaveBeenCalledTimes(1));
   });
 });
+
+describe("ProjectBuilds remote builds", () => {
+  it("shows a remote queued build as waiting for a builder", async () => {
+    const load = vi.fn(async (path) => {
+      if (path === "/project-pages/demo/branches")
+        return { branches: ["main"] };
+      if (path.includes("/commits?")) return commitsFor("main");
+      return {
+        project: {
+          id: 1,
+          name: "demo",
+          repositoryUrl: "https://example.test/demo.git",
+          privateRepository: false,
+        },
+        builds: [
+          {
+            id: 9,
+            number: 3,
+            status: "QUEUED",
+            branch: "main",
+            revision: "a".repeat(40),
+            trigger: "MANUAL",
+            location: "REMOTE",
+          },
+        ],
+      };
+    });
+    render(<Harness load={load} />);
+
+    expect(
+      await screen.findByText("Waiting for a remote builder"),
+    ).toBeTruthy();
+    expect(screen.getByText("Remote")).toBeTruthy();
+  });
+
+  it("shows the local label for a local build", async () => {
+    const load = vi.fn(async (path) => {
+      if (path === "/project-pages/demo/branches")
+        return { branches: ["main"] };
+      if (path.includes("/commits?")) return commitsFor("main");
+      return {
+        project: {
+          id: 1,
+          name: "demo",
+          repositoryUrl: "https://example.test/demo.git",
+          privateRepository: false,
+        },
+        builds: [
+          {
+            id: 10,
+            number: 4,
+            status: "PASSED",
+            branch: "main",
+            revision: "b".repeat(40),
+            trigger: "MANUAL",
+            location: "LOCAL",
+          },
+        ],
+      };
+    });
+    render(<Harness load={load} />);
+
+    expect(await screen.findByText("Local")).toBeTruthy();
+    expect(screen.queryByText("Waiting for a remote builder")).toBeNull();
+  });
+});

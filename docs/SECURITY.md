@@ -65,6 +65,81 @@ The Keycloak admin console (<http://localhost:8180/admin>) uses `admin` / `admin
 | `PUT`/`DELETE /api/teams/{id}/token`       | no                       | team LEAD            | yes |
 | `PUT /api/projects/{id}/team-assignment`   | no                       | creator/direct LEAD plus target-team LEAD | yes |
 | `PUT /api/projects/{id}/credential`       | no                        | no                   | yes |
+| `/api/builders` and `/api/builders/{id}`  | no                        | no                   | yes   |
+
+The remote-builder agent API is separate from the browser session. Everything under `/api/builder/*`
+is rejected with `404` while `cisys.builders.enabled` is false. The unauthenticated `POST
+/api/builder/enrol` exchanges a single-use, time-limited enrolment token for a builder credential
+and is limited per client address. Every other endpoint requires that credential as a bearer token
+and is scoped to the owning builder. The API requires TLS: a direct plain-HTTP request from a
+non-loopback address is rejected unless it terminates at an address listed in
+`cisys.builders.trusted-proxies`, in which case only the proxy's own rightmost `X-Forwarded-Proto`
+is honoured. Forwarded client addresses are likewise trusted only from a listed proxy, for both the
+enrolment rate limit and audit. Builders are started, leased and completed with a session id, and
+the API is hidden from the frontend for anyone without the `admin` role.
+
+The source download (`GET /api/builder/builds/{id}/source`) is a tar of the checked-out revision. It
+is written under `cisys.builders.source-archive-dir`, which must be outside the system temporary
+directory; it expires after `cisys.builders.source-archive-ttl-seconds`, at most
+`cisys.builders.source-archive-max-concurrent` archives are prepared at once (further requests get
+`503` with `Retry-After`), and the file is removed when the build reaches a terminal state, including
+completion, reaping, revocation and expiry. The directory is disposable: on startup, and periodically,
+the server deletes leftover archives whose build is no longer `RUNNING` as a remote build; archives of
+a running remote build are kept because another server instance may still be serving it. Git
+configuration that could carry a credential is stripped, symlinks are archived only when they are
+relative and stay in the tree, and every file is scanned for the project token and the strings in
+`cisys.builders.source-canaries`; a hit fails the build rather than shipping the secret.
+
+Build log chunks are accepted at `POST /api/builder/builds/{id}/log` only from the owning builder
+session and only while the build runs. Each chunk must continue exactly where the stored log ends
+(`409` carries `expectedOffset`), must match its SHA-256, must be at most
+`cisys.builders.log-max-chunk-bytes` (`413` otherwise), and is rate limited per builder to
+`cisys.builders.log-min-interval-ms` and `cisys.builders.log-max-bytes-per-second`
+(`429` + `Retry-After`). When the build completes, the agent's byte count is compared with what
+arrived (unless the agent marked the log truncated); a mismatch keeps the result, flags the log and
+writes a fixed warning that contains only the two byte counts, never any builder-supplied text, with
+a `builder.log.incomplete` audit event.
+
+Artifact uploads use the local `maxArtifactMib` and `maxArtifactFiles` limits. The builder filter caps
+one artifact body at the effective size limit plus 1 MiB of tar overhead; the server-wide Quarkus body
+limit is set above the largest configurable artifact size so it never pre-empts that per-endpoint
+check. Every other builder request stays at 2 MiB. A build accepts one artifact archive: a repeated
+upload is `409`, and a database advisory lock serializes the check so two concurrent uploads cannot
+both succeed. A failed or rejected upload only writes a line in the build log and never changes the
+build result. The server returns its truncation and damage notes to the agent, which logs them, so a
+remote build's artifact log matches a local one.
+
+The build log upload path also enforces the same total `cisys.build.log-max-bytes` the job snapshot
+advertises, so a builder that ignores the limit cannot grow the stored log past it. Chunk size,
+offset, checksum and rate limits are checked in the same locked append path.
+
+The process-wide Quarkus body limit is raised above the largest configurable artifact archive,
+because the default 10 MiB would reject a valid upload before the builder filter sees it. Builder
+paths keep their own 2 MiB or artifact caps. Every other endpoint is capped at
+`cisys.http.max-body-bytes` (2 MiB by default) by `HttpBodySizeFilter`, which rejects an oversized or
+chunked body before it is deserialized. The large global limit therefore only ever applies to the
+builder artifact path; a reverse proxy request-size limit for non-builder paths remains a useful
+defence in depth but is no longer required to restore the default.
+
+Agent build images carry `cisys.build` and `cisys.builder` labels. At the first heartbeat the agent
+removes labelled images and containers that are not in its running set, and reports those build ids
+to the server as killed; the claim response can also tell it to remove a build by id. Podman's build
+working containers cannot be labelled, so they are matched by the `cisys-build-<buildId>` name.
+A server restart extends remote leases by the 45-second startup grace, a builder that stops
+heart-beating is marked `OFFLINE` after 45 seconds (presence only, never a build failure), and the
+reaper fails a remote build whose lease or deadline expired more than 30 seconds ago. The reaper and
+presence schedulers do nothing while builders are disabled or no remote build runs.
+
+The canary scan is a guard for secrets the **server** might leak, not a data-loss prevention control.
+It cannot see a secret that is only in packed/zlib-compressed `.git` history, and a needle longer
+than the scan window would be missed; the working-tree copy is scanned in the clear. By design the
+builder receives the project's full history (that is what a build needs), so the archive is only
+served to the authenticated owning builder, private projects are excluded unless
+`cisys.builders.allow-private-projects` is on, and the archive is deleted on completion, reaping,
+revocation or expiry, with leftover archives reconciled at startup.
+Scenario S6a proves the egress-proxy path and that an allowlisted host is not rejected as
+`host not allowed`; it does not prove that the host is reachable, because this environment may still
+classify a public host as a protected destination.
 
 Without signing in, `GET /api/branding/public`, `GET /api/branding/logo`, `GET /api/stats/public`, the public project page (`GET /api/project-pages/{name}`, `GET /api/project-pages/{name}/builds/{buildId}` with its build logs and comments) `GET /api/project-pages/{name}/branches` and `GET /api/project-pages/{name}/commits` for public projects, and the articles (`GET /api/articles`, `GET /api/articles/{id}`) are readable. Build artifacts (`GET /api/project-pages/{name}/builds/{buildId}/artifacts`, `/artifacts/{artifactId}` and `/artifacts.zip`) need a signed-in caller who can see the build, also on public projects; anonymous callers receive `401`. Artifacts are always sent as attachments with `X-Content-Type-Options: nosniff` and `Content-Security-Policy: sandbox`, so a browser never renders one on this origin. The project page accepts an optional `branch` query parameter, which filters the builds but applies the same public/private visibility rules. The statistics are aggregate counts computed from public projects only (public projects, their builds by status, success rate, last build time). Private projects and their builds are left out of every number, and no names, repository URLs, logs or users are exposed. The server caches the result for `STATS_CACHE_SECONDS` (default 30) seconds. The branch endpoint returns remote branch names for public projects. For a private project with a configured credential it reads the repository as that project; without one it requires the same access as the page (project member or admin) and returns only the branches that already have builds, so the private repository is not read; anonymous callers and users without access receive `404`. The commits endpoint takes a required `branch` plus optional `skip` and `limit` parameters (default 50, maximum 100; `skip` must be between 0 and 5000), applies the same visibility rules, and returns commit metadata with the builds of each commit. It reads the project's mirror when available. When the mirror directory or branch is absent, or a private project has no configured credential, it returns only commits that already have builds and reports `HISTORY_UNAVAILABLE`; `HISTORY_LIMIT` is reported only when a commit beyond the newest 5000 exists. A genuine mirror read failure is `502`, and a busy mirror is `503` with `Retry-After`. Anonymous callers and users without access receive `404` for private projects.
 

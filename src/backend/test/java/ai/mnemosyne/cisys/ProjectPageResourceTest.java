@@ -518,6 +518,84 @@ class ProjectPageResourceTest {
   }
 
   @Test
+  void anonymousSeesRemoteLocationAndSanitizedFailureReasonButNotTheBuilderName() {
+    Seeded s = seed(false);
+    QuarkusTransaction.requiringNew()
+        .run(() -> {
+          Build b = Build.findById(s.buildId());
+          b.location = Build.Location.REMOTE;
+          b.builderDisplayName = "builder-a";
+          b.failureReason =
+              "The agent could not run the build (IOException): /home/builder/private/repo";
+          b.status = Build.Status.FAILED;
+        });
+    String page = "/api/project-pages/" + s.name().toLowerCase();
+    given()
+        .get(page + "/builds/" + s.buildId())
+        .then()
+        .statusCode(200)
+        .body(
+            "location",
+            equalTo("REMOTE"),
+            "failureReason",
+            equalTo("The remote builder could not run the build"),
+            "$",
+            not(hasKey("builderDisplayName")));
+    given()
+        .get(page)
+        .then()
+        .statusCode(200)
+        .body(
+            "builds[0].location",
+            equalTo("REMOTE"),
+            "builds[0].failureReason",
+            equalTo("The remote builder could not run the build"),
+            "builds[0]",
+            not(hasKey("builderDisplayName")));
+  }
+
+  @Test
+  void anonymousKeepsASafeServerFailureReason() {
+    Seeded s = seed(false);
+    QuarkusTransaction.requiringNew()
+        .run(() -> {
+          Build b = Build.findById(s.buildId());
+          b.location = Build.Location.REMOTE;
+          b.failureReason = "Builder lease expired";
+          b.status = Build.Status.FAILED;
+        });
+    given()
+        .get("/api/project-pages/" + s.name().toLowerCase() + "/builds/" + s.buildId())
+        .then()
+        .statusCode(200)
+        .body("failureReason", equalTo("Builder lease expired"));
+  }
+
+  @Test
+  @TestSecurity(user = "lead", roles = "lead")
+  @JwtSecurity(claims = @Claim(key = "sub", value = "owner-id"))
+  void signedInBuildPageShowsTheBuilderNameAndTheDetailedFailureReason() {
+    Seeded s = seed(false);
+    QuarkusTransaction.requiringNew()
+        .run(() -> {
+          Build b = Build.findById(s.buildId());
+          b.location = Build.Location.REMOTE;
+          b.builderDisplayName = "builder-a";
+          b.failureReason =
+              "The agent could not run the build (IOException): /home/builder/private/repo";
+        });
+    given()
+        .get("/api/project-pages/" + s.name().toLowerCase() + "/builds/" + s.buildId())
+        .then()
+        .statusCode(200)
+        .body(
+            "builderDisplayName",
+            equalTo("builder-a"),
+            "failureReason",
+            equalTo("The agent could not run the build (IOException): /home/builder/private/repo"));
+  }
+
+  @Test
   @TestSecurity(user = "lead", roles = "lead")
   @JwtSecurity(claims = @Claim(key = "sub", value = "owner-id"))
   void ownerMayCancelOnlyActiveBuilds() {

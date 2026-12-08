@@ -90,6 +90,8 @@ describe("project-paths", () => {
     expect(projectBuildFromPath("/home/main/build/1")).toBeNull();
     expect(projectNameFromPath("/audit")).toBeNull();
     expect(projectNameFromPath("/queue")).toBeNull();
+    expect(projectNameFromPath("/builders")).toBeNull();
+    expect(routeFromPath("/builders")).toEqual({ page: "builders" });
   });
 
   it("reads only the commits tab from the query string", () => {

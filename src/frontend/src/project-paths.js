@@ -20,6 +20,7 @@ export const PAGES = [
   "profile",
   "audit",
   "queue",
+  "builders",
 ];
 const RESERVED = new Set([MANUAL, ARTICLES, ...PAGES]);
 

@@ -227,8 +227,8 @@ class WorkflowTest {
         "name: w\ncontainer: alpine:3.23\njobs:\n  - job: j\n    steps:\n" + steps);
   }
 
-  private static BuildRunner.Result runScript(String script) throws Exception {
-    return BuildRunner.command(List.of("sh", "-c", script), 30, 100_000);
+  private static BuildRuntime.Result runScript(String script) throws Exception {
+    return BuildRuntime.command(List.of("sh", "-c", script), 30, 100_000);
   }
 
   @Test

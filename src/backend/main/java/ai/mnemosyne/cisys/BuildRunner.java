@@ -19,17 +19,14 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.WebApplicationException;
-import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -37,19 +34,12 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
-import java.util.TreeMap;
-import java.util.concurrent.CancellationException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicLong;
-import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 import org.eclipse.jgit.transport.UsernamePasswordCredentialsProvider;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
 
@@ -68,12 +58,19 @@ public class BuildRunner {
 
   String runtime;
 
-  /** Runs a container runtime command. Replaced in tests so cleanup never reaches the host. */
-  interface RuntimeCommand {
-    Result run(List<String> args, int timeout, int limit) throws Exception;
-  }
+  BuildRuntime.RuntimeCommand commands = BuildRuntime::command;
 
-  RuntimeCommand commands = BuildRunner::command;
+  private BuildRuntime runtimeInstance;
+
+  /** One runtime instance per process, so its lazy cgroup probe runs at most once. */
+  synchronized BuildRuntime runtimeInstance() {
+    if (runtimeInstance == null
+        || !runtimeInstance.runtime.equals(runtime)
+        || runtimeInstance.commands != commands) {
+      runtimeInstance = new BuildRuntime(runtime, commands);
+    }
+    return runtimeInstance;
+  }
 
   /** Uses podman when it is installed, otherwise docker. */
   @PostConstruct
@@ -93,38 +90,6 @@ public class BuildRunner {
       }
     }
     return false;
-  }
-
-  /** The legacy builder enforces the resource flags; BuildKit accepts but ignores them. */
-  static final Map<String, String> LEGACY_BUILDER = Map.of("DOCKER_BUILDKIT", "0");
-
-  /** Resource flags understood by both the Docker legacy builder and Podman's build. */
-  static List<String> resourceLimits(int memoryMib, int cpus, int pids) {
-    return List.of(
-        "--memory=" + memoryMib + "m",
-        "--cpu-period=100000",
-        "--cpu-quota=" + (cpus * 100_000L),
-        "--ulimit=nproc=" + pids + ":" + pids);
-  }
-
-  /** One image build command; the caller appends the build context last. */
-  List<String> buildCommand(Path file, String tag, int[] limits) {
-    List<String> build =
-        new ArrayList<>(List.of(runtime, "build", "--no-cache", "-f", file.toString(), "-t", tag));
-    if (runtime.equals("podman")) {
-      build.addAll(List.of("--pull=never", "--layers=false", "--security-opt=no-new-privileges"));
-    } else {
-      // The legacy builder keeps the container of a failed step unless told otherwise.
-      build.add("--force-rm");
-    }
-    build.addAll(resourceLimits(limits[2], limits[3], limits[4]));
-    return build;
-  }
-
-  /** The seconds left on a build budget, so the Docker preparation and steps share it. */
-  static int remainingSeconds(long deadlineNanos) {
-    long seconds = TimeUnit.NANOSECONDS.toSeconds(deadlineNanos - System.nanoTime());
-    return (int) Math.max(1, seconds);
   }
 
   @ConfigProperty(name = "cisys.build.concurrency", defaultValue = "1")
@@ -471,9 +436,13 @@ public class BuildRunner {
       throw new IllegalArgumentException("Build timeout must be positive");
     }
     cleanupOrphans();
+    // LOCAL builds belong to this server and are failed as before. REMOTE builds are owned by an
+    // agent lease and are left to the ownership reaper after its startup grace.
     List<Build> interrupted =
         QuarkusTransaction.requiringNew()
-            .call(() -> Build.<Build>list("status", Build.Status.RUNNING));
+            .call(() ->
+                Build.<Build>list(
+                    "status = ?1 and location = ?2", Build.Status.RUNNING, Build.Location.LOCAL));
     for (Build build : interrupted) {
       Long id = build.id;
       boolean cancelled = build.cancelRequested;
@@ -500,61 +469,12 @@ public class BuildRunner {
 
   /** Containers a previous runner process left behind when it did not get to remove them. */
   List<String> staleContainers() {
-    if (runtime == null) {
-      return List.of();
-    }
-    try {
-      // Podman lists the builder's working containers only with --external.
-      List<String> ps = new ArrayList<>(List.of(runtime, "ps", "-a"));
-      if (runtime.equals("podman")) {
-        ps.add("--external");
-      }
-      ps.addAll(List.of("--format", "{{.Names}}"));
-      Result r = commands.run(ps, 15, 1_000_000);
-      if (r.timeout() || r.code() != 0) {
-        throw new IllegalStateException("Container listing failed");
-      }
-      return r.output()
-          .lines()
-          .map(String::strip)
-          .filter(n -> n.startsWith("cisys-build-"))
-          .toList();
-    } catch (Exception e) {
-      throw new IllegalStateException("Could not list containers", e);
-    }
+    return runtimeInstance().staleContainers();
   }
 
   /** Removes one stale build container. */
   void removeContainer(String name) {
-    try {
-      Result r = commands.run(List.of(runtime, "rm", "-f", name), 15, 4096);
-      if (r.timeout() || r.code() != 0) {
-        throw new IllegalStateException("Container command failed");
-      }
-    } catch (Exception e) {
-      throw new IllegalStateException("Could not remove container " + name, e);
-    }
-  }
-
-  /** The tag of a build's base image, which Podman's working containers are named after. */
-  static String baseTag(long id) {
-    return "localhost/cisys-build-" + id + "-base";
-  }
-
-  private void tag(String imageId, String tag) throws Exception {
-    Result r = commands.run(List.of(runtime, "tag", imageId, tag), 30, 4096);
-    if (r.timeout() || r.code() != 0) {
-      throw new IllegalStateException("Could not tag the base image: " + r.output().strip());
-    }
-  }
-
-  /**
-   * The systemd slice of a build's {@code RUN} processes. Podman starts each in a scope of its own,
-   * outside the build command's process tree, so a stopped build command leaves them running; the
-   * slice stops them all.
-   */
-  static String slice(long id) {
-    return "cisys-build-" + id + ".slice";
+    runtimeInstance().removeContainer(name);
   }
 
   /** The parent slice of every build's slice. */
@@ -566,16 +486,7 @@ public class BuildRunner {
   boolean systemdCgroups() {
     Boolean v = systemdCgroups;
     if (v == null) {
-      try {
-        Result r =
-            commands.run(List.of(runtime, "info", "--format", "{{.Host.CgroupManager}}"), 30, 4096);
-        v = !r.timeout() && r.code() == 0 && r.output().strip().equals("systemd");
-      } catch (Exception e) {
-        v = false;
-      }
-      if (!v) {
-        Log.info("Podman does not use systemd cgroups; build processes are stopped with Podman");
-      }
+      v = runtimeInstance().systemdCgroups();
       systemdCgroups = v;
     }
     return v;
@@ -583,104 +494,20 @@ public class BuildRunner {
 
   /** Stops a systemd slice, and so every process in it, of this user's manager. */
   private void stopSlice(String slice) throws Exception {
-    List<String> stop = new ArrayList<>(List.of("systemctl"));
-    if (!"root".equals(System.getProperty("user.name"))) {
-      stop.add("--user");
-    }
-    stop.addAll(List.of("stop", slice));
-    Result r = commands.run(stop, 30, 4096);
-    if (r.timeout() || r.code() != 0) {
-      throw new IllegalStateException("systemctl failed: " + r.output().strip());
-    }
-  }
-
-  /**
-   * Cleans up after one Podman build. A stopped, timed-out or cancelled build leaves its {@code
-   * RUN} processes running, in {@code slice} when it is not null, and the builder's working
-   * containers with everything the steps wrote. Stops those processes, removes the containers, then
-   * the build's tag of its base image. Waits for the build command to exit first, so nothing is
-   * removed under it.
-   */
-  void removeBase(String tag, String slice, Process build) {
-    if (build != null) {
-      try {
-        build.waitFor(15, TimeUnit.SECONDS);
-      } catch (InterruptedException e) {
-        Thread.currentThread().interrupt();
-      }
-    }
-    if (slice != null) {
-      try {
-        stopSlice(slice);
-      } catch (Exception e) {
-        Log.warnf(e, "Could not stop the processes of %s", slice);
-      }
-    }
-    String container = tag.substring(tag.indexOf('/') + 1) + "-working-container";
-    try {
-      Result r =
-          commands.run(
-              List.of(runtime, "ps", "-a", "--external", "-q", "--filter", "name=^" + container),
-              15,
-              1_000_000);
-      if (r.timeout() || r.code() != 0) {
-        throw new IllegalStateException("Container listing failed: " + r.output().strip());
-      }
-      for (String c : r.output().lines().map(String::strip).filter(l -> !l.isEmpty()).toList()) {
-        removeContainer(c);
-      }
-    } catch (Exception e) {
-      Log.warnf(e, "Could not remove the build containers of %s", tag);
-    }
-    try {
-      removeImage(tag);
-    } catch (Exception e) {
-      Log.warnf(e, "Could not remove the tag %s", tag);
-    }
+    runtimeInstance().stopSlice(slice);
   }
 
   /** Images of builds a previous runner process did not get to remove. */
   List<String> staleImages() {
-    if (runtime == null) {
-      return List.of();
-    }
-    try {
-      Result r =
-          commands.run(List.of(runtime, "images", "--format", "{{.Repository}}"), 15, 1_000_000);
-      if (r.timeout() || r.code() != 0) {
-        throw new IllegalStateException("Image listing failed");
-      }
-      return r.output()
-          .lines()
-          .map(String::strip)
-          .filter(n -> n.matches("(localhost/)?cisys-build-[0-9]+(-prepare|-base)?"))
-          .distinct()
-          .toList();
-    } catch (Exception e) {
-      throw new IllegalStateException("Could not list images", e);
-    }
+    return runtimeInstance().staleImages();
   }
 
   /** A base tag is only untagged: the image it names may have no other name, and stays. */
   void removeImage(String name) {
-    try {
-      Result r =
-          commands.run(
-              name.endsWith("-base")
-                  // With only the image, untag would remove every name of the image.
-                  ? List.of(runtime, "untag", name, name)
-                  : List.of(runtime, "rmi", "-f", name),
-              60,
-              4096);
-      if (r.timeout() || r.code() != 0) {
-        throw new IllegalStateException("Image command failed");
-      }
-    } catch (Exception e) {
-      throw new IllegalStateException("Could not remove image " + name, e);
-    }
+    runtimeInstance().removeImage(name);
   }
 
-  /** Root of the checkout directories created by {@link #run}. */
+  /** Root of the checkout directories created by a build. */
   Path checkoutRoot() {
     return Path.of(System.getProperty("java.io.tmpdir"));
   }
@@ -741,7 +568,7 @@ public class BuildRunner {
           if (Files.isSymbolicLink(path)) {
             Files.deleteIfExists(path);
           } else {
-            delete(path);
+            BuildRuntime.delete(path);
           }
         } catch (Exception e) {
           Log.warnf(e, "Could not remove stale checkout %s", path);
@@ -811,7 +638,8 @@ public class BuildRunner {
       String pullRequestProvider) {
     Build.Trigger kind = trigger == null ? Build.Trigger.MANUAL : trigger;
     lockQueue();
-    if (Project.findById(projectId) == null) {
+    Project project = Project.findById(projectId);
+    if (project == null) {
       throw new jakarta.ws.rs.NotFoundException();
     }
     if (Build.count("status", Build.Status.QUEUED) >= queueLimit()) {
@@ -831,6 +659,11 @@ public class BuildRunner {
     b.triggerActor = triggerActor;
     b.pullRequest = kind == Build.Trigger.PULL_REQUEST ? pullRequest : null;
     b.pullRequestProvider = kind == Build.Trigger.PULL_REQUEST ? pullRequestProvider : null;
+    // Snapshot the project's current location. A pull request build is always local.
+    b.location =
+        kind == Build.Trigger.PULL_REQUEST || project.buildLocation == null
+            ? Build.Location.LOCAL
+            : project.buildLocation;
     b.persist();
     return b;
   }
@@ -888,6 +721,7 @@ public class BuildRunner {
             b.triggerActor = "pull-request";
             b.pullRequest = number;
             b.pullRequestProvider = provider;
+            b.location = Build.Location.LOCAL;
             b.persist();
             return new Submission(b, true);
           }
@@ -903,6 +737,7 @@ public class BuildRunner {
           revivable.cancelRequested = false;
           revivable.pullRequest = number;
           revivable.pullRequestProvider = provider;
+          revivable.location = Build.Location.LOCAL;
           return new Submission(revivable, true);
         });
   }
@@ -966,27 +801,33 @@ public class BuildRunner {
         });
   }
 
-  /** Committed RUNNING rows reserve slots before any task is handed to the executor. */
+  /** Committed RUNNING LOCAL rows reserve local slots before any task is handed to the executor. */
   Build claim() {
     return QuarkusTransaction.requiringNew()
         .call(() -> {
           lockQueue();
-          if (Build.count("status", Build.Status.RUNNING) >= concurrency()) {
+          if (Build.count(
+                  "status = ?1 and location = ?2", Build.Status.RUNNING, Build.Location.LOCAL)
+              >= concurrency()) {
             return null;
           }
           Build b =
-              Build.<Build>find("status = ?1 order by requestedAt, id", Build.Status.QUEUED)
+              Build.<Build>find(
+                      "status = ?1 and location = ?2 order by requestedAt, id",
+                      Build.Status.QUEUED,
+                      Build.Location.LOCAL)
                   .firstResult();
           if (b == null) {
             return null;
           }
           int changed =
               Build.update(
-                  "status = ?1, startedAt = ?2 where id = ?3 and status = ?4",
+                  "status = ?1, startedAt = ?2 where id = ?3 and status = ?4 and location = ?5",
                   Build.Status.RUNNING,
                   Instant.now(),
                   b.id,
-                  Build.Status.QUEUED);
+                  Build.Status.QUEUED,
+                  Build.Location.LOCAL);
           if (changed != 1) {
             return null;
           }
@@ -1032,20 +873,211 @@ public class BuildRunner {
   }
 
   void execute(Build b) {
+    long id = b.id;
     boolean pullRequest = b.trigger == Build.Trigger.PULL_REQUEST;
-    run(
-        b.id,
-        b.repositoryUrl,
-        b.branch,
-        () -> {
-          Project project =
-              QuarkusTransaction.requiringNew().call(() -> Project.<Project>findById(b.projectId));
-          return tokenFor(b, project);
-        },
-        b.revision,
-        mirrorFor(b),
-        pullRequest,
-        b.projectId);
+    Path localMirror = mirrorFor(b);
+    Running handle = new Running();
+    running.put(id, handle);
+    BuildJob job =
+        new BuildJob(
+            id,
+            b.repositoryUrl,
+            b.branch,
+            b.revision,
+            localMirror,
+            pullRequest,
+            null,
+            () -> {
+              Project project =
+                  QuarkusTransaction.requiringNew()
+                      .call(() -> Project.<Project>findById(b.projectId));
+              return tokenFor(b, project);
+            });
+    BuildPolicy policy =
+        new BuildPolicy(
+            () ->
+                QuarkusTransaction.requiringNew()
+                    .call(() ->
+                        new int[] {
+                          maxCheckoutMib(),
+                          maxCheckoutFiles(),
+                          maxMemoryMib(),
+                          maxCpus(),
+                          maxPids(),
+                          timeoutMinutes()
+                        }),
+            () -> logMaxBytes,
+            () -> QuarkusTransaction.requiringNew().call(NetworkHost::allowlist),
+            () ->
+                QuarkusTransaction.requiringNew()
+                    .call(() -> {
+                      Set<String> names = new HashSet<>();
+                      AllowedImage.<AllowedImage>listAll().forEach(i -> names.add(i.name));
+                      return names;
+                    }));
+    BuildExecution ctx =
+        new BuildExecution(
+            policy,
+            logs::open,
+            new Progress(id),
+            new Cancellation(id, handle),
+            (workspace, token, cancelled) ->
+                prepareWorkspace(
+                    workspace,
+                    job.url(),
+                    job.branch(),
+                    token,
+                    job.expectedRevision(),
+                    job.localMirror(),
+                    policy.checkoutMib(),
+                    policy.checkoutFiles(),
+                    cancelled,
+                    job.requireLocalMirror()),
+            cacheFor(b.projectId),
+            (workflow, checkout, log) ->
+                runReports(id, workflow, checkout, b.trigger == Build.Trigger.PULL_REQUEST, log),
+            (workflow, artifactDir, log) -> collectArtifacts(id, workflow, artifactDir, log),
+            (dir, allowlist, log) -> network(dir, allowlist, log),
+            BuildRunner::running);
+    BuildOutcome outcome;
+    try {
+      outcome = new LocalBuildExecutor(runtimeInstance()).execute(job, ctx);
+    } catch (RuntimeException e) {
+      // The executor catches everything; this is only a guard so a build can never stay RUNNING.
+      Log.errorf(e, "Build %d failed outside the executor", id);
+      running.remove(id, handle);
+      complete(
+          new Completion(id, Build.Status.FAILED, b.revision, null, null, true, Instant.now()));
+      return;
+    }
+    complete(
+        new Completion(
+            id,
+            Build.Status.valueOf(outcome.status().name()),
+            outcome.revision(),
+            outcome.exitCode(),
+            outcome.imageDigest(),
+            outcome.logTruncated(),
+            outcome.finishedAt()));
+  }
+
+  /** Writes the fields a running build shows before it finishes. */
+  final class Progress implements BuildProgress {
+    private final long id;
+
+    Progress(long id) {
+      this.id = id;
+    }
+
+    @Override
+    public void revision(String value) {
+      QuarkusTransaction.requiringNew()
+          .run(() -> Build.update("revision = ?1 where id = ?2", value, id));
+    }
+
+    @Override
+    public void workflow(String text) {
+      QuarkusTransaction.requiringNew()
+          .run(() -> Build.update("workflow = ?1 where id = ?2", text, id));
+    }
+
+    @Override
+    public void image(String name) {
+      QuarkusTransaction.requiringNew()
+          .run(() -> Build.update("image = ?1 where id = ?2", name, id));
+    }
+
+    @Override
+    public void dockerfile(String text) {
+      QuarkusTransaction.requiringNew()
+          .run(() -> Build.update("dockerfile = ?1 where id = ?2", text, id));
+    }
+  }
+
+  /** The cancellation and lifecycle state of one build attempt. */
+  final class Cancellation implements BuildCancellation {
+    private final long id;
+    private final Running handle;
+
+    Cancellation(long id, Running handle) {
+      this.id = id;
+      this.handle = handle;
+    }
+
+    @Override
+    public boolean isCancelled() {
+      return handle.cancelled;
+    }
+
+    @Override
+    public void start(Process process) {
+      started(handle, process);
+    }
+
+    @Override
+    public Process process() {
+      return handle.process;
+    }
+
+    @Override
+    public boolean confirmCancelled() {
+      boolean cancelled = handle.cancelled;
+      if (!cancelled && running()) {
+        try {
+          cancelled =
+              QuarkusTransaction.requiringNew()
+                  .call(() -> Build.count("id = ?1 and cancelRequested = true", id) > 0);
+        } catch (RuntimeException e) {
+          Log.warnf(e, "Could not check whether build %d was cancelled", id);
+        }
+      }
+      return cancelled;
+    }
+
+    @Override
+    public void detach() {
+      running.remove(id, handle);
+    }
+
+    @Override
+    public boolean serverStopping() {
+      return stopping;
+    }
+  }
+
+  /** The project cache, or null when the build has no project. */
+  BuildExecution.BuildCache cacheFor(Long projectId) {
+    if (projectId == null) {
+      return null;
+    }
+    return new BuildExecution.BuildCache() {
+      private boolean resolved;
+      private String name;
+
+      @Override
+      public synchronized String name() {
+        if (!resolved) {
+          resolved = true;
+          name =
+              QuarkusTransaction.requiringNew()
+                  .call(() -> {
+                    Project p = Project.findById(projectId);
+                    return p == null || !p.cache ? null : p.name;
+                  });
+        }
+        return name;
+      }
+
+      @Override
+      public void copyIn(Path context) throws Exception {
+        caches.copyIn(projectId, context);
+      }
+
+      @Override
+      public void save(String image, Path dir, Consumer<String> log) {
+        saveCache(projectId, image, dir, log);
+      }
+    };
   }
 
   /**
@@ -1281,380 +1313,6 @@ public class BuildRunner {
         cancelled);
   }
 
-  private void run(
-      Long id,
-      String url,
-      String branch,
-      java.util.function.Supplier<String> tokenSupplier,
-      String expectedRevision,
-      Path localMirror,
-      boolean requireLocalMirror,
-      Long projectId) {
-    Path dir = null;
-    String name = "cisys-build-" + id,
-        prepare = name + "-prepare",
-        revision = expectedRevision,
-        status = "FAILED",
-        digest = null;
-    Integer exit = null;
-    boolean truncated = false;
-    Throwable captureError = null;
-    BuildLogs.Writer log = null;
-    EgressProxy proxy = null;
-    String baseTag = null, slice = null;
-    StepImages prepareImages = null, stepImages = null;
-    Running handle = new Running();
-    running.put(id, handle);
-    try {
-      log = logs.open(id);
-      // Resolved on the build thread so a missing or undecryptable credential fails this build.
-      String token = tokenSupplier.get();
-      int[] limits =
-          QuarkusTransaction.requiringNew()
-              .call(() ->
-                  new int[] {
-                    maxCheckoutMib(),
-                    maxCheckoutFiles(),
-                    maxMemoryMib(),
-                    maxCpus(),
-                    maxPids(),
-                    timeoutMinutes()
-                  });
-      dir = Files.createTempDirectory(checkoutRoot(), "cisys-");
-      // The image copies this checkout, so what it gets is what was measured against the limits.
-      Path context = Files.createDirectory(dir.resolve("context"));
-      Path workspace = context.resolve(Workflow.WORKSPACE);
-      revision =
-          prepareWorkspace(
-              workspace,
-              url,
-              branch,
-              token,
-              expectedRevision,
-              localMirror,
-              limits[0],
-              limits[1],
-              () -> handle.cancelled,
-              requireLocalMirror);
-      // Read when the build starts, like the limits. A pull request build reads the cache but never
-      // saves it, so code from a pull request cannot change what later builds start from. Holds the
-      // project's name when its cache is on, else null.
-      String cache =
-          projectId == null
-              ? null
-              : QuarkusTransaction.requiringNew()
-                  .call(() -> {
-                    Project p = Project.findById(projectId);
-                    return p == null || !p.cache ? null : p.name;
-                  });
-      if (cache != null) {
-        caches.copyIn(projectId, context.resolve(Workflow.CACHE));
-        log.line("Cache: $HOME/.cisys/" + cache);
-      }
-      // Shown while the build runs, not only once it finishes.
-      String fetched = revision;
-      QuarkusTransaction.requiringNew()
-          .run(() -> Build.update("revision = ?1 where id = ?2", fetched, id));
-      // The workflow on the fetched branch describes the image.
-      String text = Workflow.read(workspace);
-      if (handle.cancelled) {
-        throw new CancellationException();
-      }
-      if (text == null) {
-        throw new IllegalArgumentException("The branch has no " + Workflow.PATH);
-      }
-      // Stored before parsing, so a build keeps the file that it ran or that failed validation.
-      QuarkusTransaction.requiringNew()
-          .run(() -> Build.update("workflow = ?1 where id = ?2", text, id));
-      Workflow workflow = Workflow.parse(text);
-      if (workflow.hasArtifacts() && !runtime.equals("podman")) {
-        throw new IllegalArgumentException("Artifacts are not supported with docker");
-      }
-      String base = workflow.container();
-      ImageReference.Resolved from = ImageReference.resolve(base, localImages());
-      QuarkusTransaction.requiringNew()
-          .run(() -> Build.update("image = ?1 where id = ?2", from.name(), id));
-      // Allowed when the admin allowed any name of the image, whichever way the workflow names it.
-      if (!QuarkusTransaction.requiringNew()
-          .call(() -> from.names().stream().anyMatch(AllowedImage::isAllowed))) {
-        throw new IllegalArgumentException("Image " + base + " is not allowed");
-      }
-      // A stored list that no longer validates fails the build rather than running it without its
-      // rules.
-      NetworkAllowlist allowlist = QuarkusTransaction.requiringNew().call(NetworkHost::allowlist);
-      // Podman builds from a tag of the base image for this build only, as the builder names its
-      // working containers after the image; so the build's containers can be found and removed.
-      boolean podman = runtime.equals("podman");
-      String containerfile =
-          podman
-              ? "# "
-                  + baseTag(id)
-                  + " is image "
-                  + from.id()
-                  + ", tagged for this build\n"
-                  + workflow.containerfile(baseTag(id), !allowlist.isEmpty(), cache)
-              : workflow.containerfile(from.id(), !allowlist.isEmpty(), cache);
-      // Stored before it runs, so the build page shows what ran, also when it failed.
-      String shown =
-          podman
-              ? containerfile
-              : dockerfiles(
-                  workflow.prepareContainerfile(from.id(), !allowlist.isEmpty()),
-                  workflow.stepsContainerfile(prepare, !allowlist.isEmpty(), cache));
-      QuarkusTransaction.requiringNew()
-          .run(() -> Build.update("dockerfile = ?1 where id = ?2", shown, id));
-      log.line(
-          "Workflow "
-              + workflow.name()
-              + " on "
-              + from.name()
-              + " ("
-              + from.id().substring(0, 12)
-              + ")");
-      BuildLogs.Writer buildLog = log;
-      proxy = network(dir, allowlist, buildLog::line);
-      // Read when the build starts, so a changed setting applies to the next build.
-      int timeoutSeconds = limits[5] * 60;
-      long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(timeoutSeconds);
-      Streamed result;
-      long outputBytes;
-      Path artifactDir = null;
-      if (podman) {
-        Path file = Files.writeString(dir.resolve("Dockerfile"), containerfile);
-        baseTag = baseTag(id);
-        tag(from.id(), baseTag);
-        List<String> build = buildCommand(file, name, limits);
-        if (systemdCgroups()) {
-          slice = slice(id);
-          build.add("--cgroup-parent=" + slice);
-        }
-        if (workflow.hasArtifacts()) {
-          artifactDir = artifactDirectory(dir);
-          build.add("--volume=" + artifactDir + ":" + Workflow.ARTIFACT_DIR + ":rw,Z");
-        }
-        if (proxy != null) {
-          build.add("--volume=" + proxy.directory() + ":" + Workflow.PROXY_DIR + ":ro,Z");
-          // SELinux does not let a container connect to a socket that a host process serves, and
-          // has no boolean for it. Builds with network therefore run without SELinux labels; they
-          // stay rootless, without privileges and without network of their own.
-          build.add("--security-opt=label=disable");
-        }
-        build.add(context.toString());
-        header(log, "Dockerfile", containerfile, build);
-        if (handle.cancelled) {
-          throw new CancellationException();
-        }
-        result = stream(build, timeoutSeconds, log, logMaxBytes, p -> started(handle, p));
-        outputBytes = result.totalBytes();
-      } else {
-        // The Docker legacy builder enforces the resource flags, but it has no per-RUN network
-        // flag. Tools and dependencies are installed first with network, then the steps build
-        // from that image with network off. BuildKit ignores the resource flags.
-        Path prepareFile =
-            Files.writeString(
-                dir.resolve("Dockerfile.prepare"),
-                workflow.prepareContainerfile(from.id(), !allowlist.isEmpty()));
-        List<String> prepareBuild = buildCommand(prepareFile, prepare, limits);
-        prepareBuild.add(context.toString());
-        header(log, "Dockerfile.prepare", Files.readString(prepareFile), prepareBuild);
-        if (handle.cancelled) {
-          throw new CancellationException();
-        }
-        prepareImages = new StepImages(log);
-        Streamed prepared =
-            stream(
-                prepareBuild,
-                remainingSeconds(deadline),
-                prepareImages,
-                logMaxBytes,
-                p -> started(handle, p),
-                LEGACY_BUILDER);
-        if (prepared.readerError() != null) {
-          captureError = prepared.readerError();
-        }
-        outputBytes = prepared.totalBytes();
-        if (prepared.timeout() || prepared.code() != 0) {
-          result = prepared;
-        } else {
-          Path file =
-              Files.writeString(
-                  dir.resolve("Dockerfile"),
-                  workflow.stepsContainerfile(prepare, !allowlist.isEmpty(), cache));
-          List<String> build = buildCommand(file, name, limits);
-          build.add("--network=none");
-          build.add(context.toString());
-          header(log, "Dockerfile", Files.readString(file), build);
-          if (handle.cancelled) {
-            throw new CancellationException();
-          }
-          stepImages = new StepImages(log);
-          result =
-              stream(
-                  build,
-                  remainingSeconds(deadline),
-                  stepImages,
-                  remainingLogBytes(logMaxBytes, prepared),
-                  p -> started(handle, p),
-                  LEGACY_BUILDER);
-          outputBytes += result.totalBytes();
-        }
-      }
-      if (result.readerError() != null) {
-        captureError = result.readerError();
-      }
-      if (outputBytes > logMaxBytes) {
-        truncated = true;
-        log.line(
-            "[output truncated after "
-                + logMaxBytes
-                + " bytes; "
-                + (outputBytes - logMaxBytes)
-                + " further bytes discarded]");
-      }
-      digest = digest(from.id());
-      if (handle.cancelled) {
-        throw new CancellationException();
-      }
-      if (result.timeout()) {
-        log.line(
-            "Build timed out after "
-                + limits[5]
-                + (limits[5] == 1 ? " minute" : " minutes")
-                + "; an admin can change the timeout under Settings > Builds");
-      } else {
-        // The image build stops at the first failing RUN and exits with its exit code.
-        exit = result.code();
-        status = exit == 0 ? "PASSED" : "FAILED";
-        if (exit == 0 && cache != null && !requireLocalMirror && !handle.cancelled) {
-          saveCache(projectId, name, dir, log::line);
-        }
-      }
-      // A timed-out build was killed, possibly while it wrote the archive.
-      if (!handle.cancelled && !result.timeout() && artifactDir != null) {
-        collectArtifacts(id, workflow, artifactDir, log::line);
-      }
-      if (!handle.cancelled) {
-        runReports(id, workflow, workspace, requireLocalMirror, log::line);
-      }
-    } catch (Exception e) {
-      // A failure caused by the cancellation is not reported as one.
-      if (!handle.cancelled) {
-        if (e instanceof InterruptedException) {
-          if (log != null) {
-            log.line("Build stopped: the server is shutting down");
-          } else {
-            captureError = e;
-          }
-        } else if (e instanceof IllegalArgumentException) {
-          if (log != null) {
-            log.line("Build failed: " + e.getMessage());
-          } else {
-            captureError = e;
-          }
-        } else if (log != null) {
-          log.line(
-              stopping
-                  ? "Build stopped: the server is shutting down"
-                  : "Build failed during checkout or container execution ("
-                      + e.getClass().getSimpleName()
-                      + "). Check the runner configuration.");
-        } else {
-          captureError = e;
-        }
-      }
-    } finally {
-      // A shutdown interrupts the build; the cleanup and the result must still run, so clear the
-      // flag until done.
-      boolean interrupted = Thread.interrupted();
-      running.remove(id, handle);
-      // The request can arrive after the last dispatcher poll; persistCompletion also honours one
-      // that arrives after this read.
-      boolean cancelled = handle.cancelled;
-      if (!cancelled && running()) {
-        try {
-          cancelled =
-              QuarkusTransaction.requiringNew()
-                  .call(() -> Build.count("id = ?1 and cancelRequested = true", id) > 0);
-        } catch (RuntimeException e) {
-          Log.warnf(e, "Could not check whether build %d was cancelled", id);
-        }
-      }
-      if (cancelled) {
-        status = "CANCELLED";
-        exit = null;
-        if (log != null) {
-          log.line("Build cancelled");
-        }
-      }
-      if (baseTag != null) {
-        removeBase(baseTag, slice, handle.process);
-      }
-      // The image only exists to run the workflow.
-      try {
-        command(List.of(runtime, "rmi", "-f", name), 60, 4096);
-      } catch (Exception ignored) {
-      }
-      // Docker builds prepare tools and dependencies in an intermediate image.
-      if (!runtime.equals("podman")) {
-        try {
-          command(List.of(runtime, "rmi", "-f", prepare), 60, 4096);
-        } catch (Exception ignored) {
-        }
-        removeStepImage(stepImages);
-        removeStepImage(prepareImages);
-      }
-      if (proxy != null) {
-        try {
-          proxy.close();
-        } catch (Exception e) {
-          Log.errorf(e, "Could not stop the network proxy of build %d", id);
-        }
-      }
-      if (dir != null) {
-        try {
-          delete(dir);
-        } catch (Exception e) {
-          // Directories a step made in the artifact mount belong to a user of Podman's namespace.
-          if (runtime.equals("podman")) {
-            try {
-              command(List.of(runtime, "unshare", "rm", "-rf", dir.toString()), 60, 4096);
-            } catch (Exception ignored) {
-            }
-          }
-        }
-      }
-      // A log failure must not stop the status update.
-      try {
-        if (log != null && running()) {
-          if (captureError == null) {
-            captureError = log.failure();
-          }
-          if (captureError != null) {
-            log.line("[log capture failed: " + captureError.getClass().getSimpleName() + "]");
-          }
-          log.close();
-          if (captureError == null) {
-            captureError = log.failure();
-          }
-        }
-      } catch (Throwable t) {
-        if (captureError == null) {
-          captureError = t;
-        }
-      }
-      if (captureError != null) {
-        truncated = true;
-        Log.errorf(captureError, "Log capture failed for build %d", id);
-      }
-      complete(
-          new Completion(
-              id, Build.Status.valueOf(status), revision, exit, digest, truncated, Instant.now()));
-      if (interrupted) {
-        Thread.currentThread().interrupt();
-      }
-    }
-  }
-
   @Inject jakarta.enterprise.inject.Instance<ReportType> reportTypes;
 
   /**
@@ -1736,14 +1394,15 @@ public class BuildRunner {
   void saveCache(Long projectId, String image, Path dir, java.util.function.Consumer<String> log) {
     String container = image + "-cache";
     try {
-      Result created =
-          command(List.of(runtime, "create", "--name", container, image, "true"), 60, 4096);
+      BuildRuntime.Result created =
+          BuildRuntime.command(
+              List.of(runtime, "create", "--name", container, image, "true"), 60, 4096);
       if (created.code() != 0) {
         throw new IOException("create exited with " + created.code());
       }
       Path saved = dir.resolve("saved-cache");
-      Result copied =
-          command(
+      BuildRuntime.Result copied =
+          BuildRuntime.command(
               List.of(
                   runtime, "cp", container + ":" + Workflow.SAVED_CACHE + "/.", saved.toString()),
               600,
@@ -1764,84 +1423,19 @@ public class BuildRunner {
       log.accept("Cache not saved: " + e.getMessage());
     } finally {
       try {
-        command(List.of(runtime, "rm", "-f", container), 60, 4096);
+        BuildRuntime.command(List.of(runtime, "rm", "-f", container), 60, 4096);
       } catch (Exception ignored) {
       }
     }
-  }
-
-  /**
-   * The Dockerfiles a build runs, as one text for the build page: Docker builds run a preparation
-   * Dockerfile and then the steps' Dockerfile.
-   */
-  static String dockerfiles(String prepare, String steps) {
-    return "# Dockerfile.prepare\n" + prepare + "\n# Dockerfile\n" + steps;
-  }
-
-  /**
-   * Writes the generated Dockerfile, as it was written, and the command that builds it to the build
-   * log, so a failing build can be read against what actually ran. Neither holds a secret: the
-   * backend clones the branch itself and copies the checkout in, so no Git token reaches the build.
-   */
-  static void header(BuildLogs.Writer log, String title, String dockerfile, List<String> command) {
-    log.line("==> " + title + ":");
-    dockerfile.lines().forEach(log::line);
-    log.line("==> Command: " + String.join(" ", command));
-  }
-
-  /** Every local image with its full ID, for resolving a workflow's base image. */
-  List<ImageReference.Local> localImages() throws Exception {
-    Result r =
-        command(
-            List.of(
-                runtime, "images", "--no-trunc", "--format", "{{.Repository}}\t{{.Tag}}\t{{.ID}}"),
-            30,
-            1_000_000);
-    if (r.timeout() || r.code() != 0) {
-      throw new IllegalStateException("Container command failed");
-    }
-    List<ImageReference.Local> images = new ArrayList<>();
-    for (String line : r.output().split("\n")) {
-      String[] f = line.strip().split("\t");
-      if (f.length != 3) {
-        continue;
-      }
-      String id = f[2].replace("sha256:", "");
-      if (id.matches("[0-9a-f]{64}")) {
-        images.add(new ImageReference.Local(f[0], f[1], id));
-      }
-    }
-    return images;
   }
 
   record LocalImage(String name, String id, String size, String created) {}
 
   /** Lists the tagged images in the local container runtime. */
   List<LocalImage> images() throws Exception {
-    Result r =
-        command(
-            List.of(
-                runtime,
-                "images",
-                "--format",
-                "{{.Repository}}\t{{.Tag}}\t{{.ID}}\t{{.Size}}\t{{.CreatedSince}}"),
-            30,
-            1000000);
-    if (r.timeout() || r.code() != 0) {
-      throw new IllegalStateException("Container command failed");
-    }
-    Map<String, LocalImage> images = new TreeMap<>();
-    for (String line : r.output().split("\n")) {
-      String[] f = line.split("\t");
-      if (f.length < 5 || f[0].equals("<none>") || f[1].equals("<none>")) {
-        continue;
-      }
-      String name = f[0] + ":" + f[1];
-      if (name.matches(AllowedImage.PATTERN)) {
-        images.putIfAbsent(name, new LocalImage(name, f[2], f[3], f[4]));
-      }
-    }
-    return List.copyOf(images.values());
+    return runtimeInstance().images().stream()
+        .map(i -> new LocalImage(i.name(), i.id(), i.size(), i.created()))
+        .toList();
   }
 
   /**
@@ -1849,10 +1443,7 @@ public class BuildRunner {
    * fails.
    */
   Optional<String> pull(String name) throws Exception {
-    Result r = command(List.of(runtime, "pull", name), 600, 8192);
-    return r.code() == 0 && !r.timeout()
-        ? Optional.empty()
-        : Optional.of(r.timeout() ? "Pull timed out" : tail(r.output()));
+    return runtimeInstance().pull(name);
   }
 
   /**
@@ -1860,302 +1451,11 @@ public class BuildRunner {
    * removal fails.
    */
   Optional<String> remove(String name) throws Exception {
-    Result r = command(List.of(runtime, "rmi", name), 60, 8192);
-    return r.code() == 0 && !r.timeout()
-        ? Optional.empty()
-        : Optional.of(r.timeout() ? "Removal timed out" : tail(r.output()));
-  }
-
-  private static String tail(String s) {
-    s = s.strip();
-    return s.length() > 500 ? "…" + s.substring(s.length() - 500) : s;
-  }
-
-  record Result(int code, boolean timeout, String output) {}
-
-  static Result command(List<String> args, int timeout, int limit) throws Exception {
-    Process p = new ProcessBuilder(args).redirectErrorStream(true).start();
-    p.getOutputStream().close();
-    ByteArrayOutputStream buffer = new ByteArrayOutputStream();
-    boolean[] truncated = {false};
-    Thread reader =
-        Thread.ofPlatform()
-            .daemon(true)
-            .start(() -> {
-              try (var in = p.getInputStream()) {
-                byte[] bytes = new byte[8192];
-                int n;
-                while ((n = in.read(bytes)) != -1) {
-                  synchronized (buffer) {
-                    int count = Math.min(n, limit - buffer.size());
-                    buffer.write(bytes, 0, count);
-                    if (count < n) {
-                      truncated[0] = true;
-                    }
-                  }
-                }
-              } catch (IOException ignored) {
-              }
-            });
-    try {
-      boolean done = p.waitFor(timeout, TimeUnit.SECONDS);
-      if (!done) {
-        p.destroyForcibly();
-        p.waitFor(5, TimeUnit.SECONDS);
-      }
-      reader.join(2000);
-      synchronized (buffer) {
-        return new Result(
-            done ? p.exitValue() : -1,
-            !done,
-            buffer.toString(StandardCharsets.UTF_8)
-                + (truncated[0] ? "\n[output truncated]\n" : ""));
-      }
-    } finally {
-      if (p.isAlive()) {
-        p.destroyForcibly();
-      }
-    }
-  }
-
-  static String checked(List<String> args, int timeout) throws Exception {
-    Result r = command(args, timeout, 4096);
-    if (r.timeout() || r.code() != 0) {
-      throw new IllegalStateException("Container command failed");
-    }
-    return r.output();
-  }
-
-  String digest(String image) {
-    try {
-      String d =
-          checked(
-                  List.of(
-                      runtime, "image", "inspect", "--format", "{{index .RepoDigests 0}}", image),
-                  15)
-              .trim();
-      return d.length() <= 300 && d.matches("\\S+@sha256:[0-9a-f]{64}") ? d : null;
-    } catch (Exception e) {
-      return null;
-    }
-  }
-
-  interface LogSink {
-    void append(byte[] bytes, int off, int len);
-  }
-
-  /**
-   * Passes the output of a Docker build on to the log, and remembers the image of the last step the
-   * legacy builder committed, which it prints as {@code " ---> <id>"}. The first such line is the
-   * image the build starts {@code FROM}, so it is not a step image.
-   */
-  static final class StepImages implements LogSink {
-    private static final Pattern IMAGE = Pattern.compile(" ---> ([0-9a-f]{12})");
-    private final LogSink log;
-    private final StringBuilder line = new StringBuilder();
-    private String from;
-    private String last;
-
-    StepImages(LogSink log) {
-      this.log = log;
-    }
-
-    @Override
-    public void append(byte[] bytes, int off, int len) {
-      for (int i = off; i < off + len; i++) {
-        if (bytes[i] == '\n') {
-          Matcher m = IMAGE.matcher(line);
-          if (m.matches()) {
-            if (from == null) {
-              from = m.group(1);
-            } else {
-              last = m.group(1);
-            }
-          }
-          line.setLength(0);
-        } else if (line.length() < 64) {
-          line.append((char) bytes[i]);
-        }
-      }
-      log.append(bytes, off, len);
-    }
-
-    /** The image of the last step, or null when no step got that far. */
-    String last() {
-      return last;
-    }
-  }
-
-  /**
-   * Removes the image of the last step of a failed Docker build. The build never got its tag, so
-   * removing the tags leaves that image, and the untagged images under it, behind. Only a dangling
-   * image is removed, so an image anything else uses stays.
-   */
-  void removeStepImage(StepImages images) {
-    String id = images == null ? null : images.last();
-    if (id == null) {
-      return;
-    }
-    try {
-      Result r =
-          commands.run(
-              List.of(runtime, "images", "-q", "--no-trunc", "--filter", "dangling=true"),
-              15,
-              1_000_000);
-      if (r.timeout() || r.code() != 0) {
-        throw new IllegalStateException("Image listing failed");
-      }
-      if (r.output().lines().map(String::strip).anyMatch(l -> l.startsWith("sha256:" + id))) {
-        Result rm = commands.run(List.of(runtime, "rmi", id), 60, 4096);
-        if (rm.timeout() || rm.code() != 0) {
-          throw new IllegalStateException("Image command failed");
-        }
-      }
-    } catch (Exception e) {
-      Log.warnf(e, "Could not remove the step image %s", id);
-    }
-  }
-
-  record Streamed(
-      int code, boolean timeout, boolean truncated, long totalBytes, Throwable readerError) {}
-
-  /** A later stage only gets what earlier stages left, so one build stores at most maxBytes. */
-  static long remainingLogBytes(long maxBytes, Streamed earlier) {
-    return Math.max(0, maxBytes - earlier.totalBytes());
-  }
-
-  static Streamed stream(List<String> args, int timeout, LogSink sink, long maxBytes)
-      throws Exception {
-    return stream(args, timeout, sink, maxBytes, p -> {});
-  }
-
-  static Streamed stream(
-      List<String> args, int timeout, LogSink sink, long maxBytes, Consumer<Process> started)
-      throws Exception {
-    return stream(args, timeout, sink, maxBytes, 30_000, 5_000, started);
-  }
-
-  /** As above, with extra environment variables for the container command. */
-  static Streamed stream(
-      List<String> args,
-      int timeout,
-      LogSink sink,
-      long maxBytes,
-      Consumer<Process> started,
-      Map<String, String> environment)
-      throws Exception {
-    return stream(args, timeout, sink, maxBytes, 30_000, 5_000, started, environment);
-  }
-
-  static Streamed stream(
-      List<String> args,
-      int timeout,
-      LogSink sink,
-      long maxBytes,
-      long drainMillis,
-      long forceMillis)
-      throws Exception {
-    return stream(args, timeout, sink, maxBytes, drainMillis, forceMillis, p -> {});
-  }
-
-  /**
-   * Output beyond maxBytes, or after the sink fails, is still read and discarded so the process
-   * never blocks.
-   */
-  static Streamed stream(
-      List<String> args,
-      int timeout,
-      LogSink sink,
-      long maxBytes,
-      long drainMillis,
-      long forceMillis,
-      Consumer<Process> started)
-      throws Exception {
-    return stream(args, timeout, sink, maxBytes, drainMillis, forceMillis, started, Map.of());
-  }
-
-  static Streamed stream(
-      List<String> args,
-      int timeout,
-      LogSink sink,
-      long maxBytes,
-      long drainMillis,
-      long forceMillis,
-      Consumer<Process> started,
-      Map<String, String> environment)
-      throws Exception {
-    ProcessBuilder builder = new ProcessBuilder(args).redirectErrorStream(true);
-    builder.environment().putAll(environment);
-    Process p = builder.start();
-    p.getOutputStream().close();
-    started.accept(p);
-    InputStream raw = p.getInputStream();
-    AtomicLong total = new AtomicLong();
-    AtomicReference<Throwable> error = new AtomicReference<>();
-    AtomicBoolean forced = new AtomicBoolean();
-    Thread reader =
-        Thread.ofPlatform()
-            .daemon(true)
-            .name("cisys-log-reader")
-            .start(() -> {
-              byte[] buf = new byte[8192];
-              boolean sinkOk = true;
-              int n;
-              try {
-                while ((n = raw.read(buf)) != -1) {
-                  long before = total.getAndAdd(n);
-                  int keep = (int) Math.max(0, Math.min(n, maxBytes - before));
-                  if (keep > 0 && sinkOk) {
-                    try {
-                      sink.append(buf, 0, keep);
-                    } catch (Throwable t) {
-                      error.compareAndSet(null, t);
-                      sinkOk = false;
-                    }
-                  }
-                }
-              } catch (Throwable t) {
-                if (!forced.get()) {
-                  error.compareAndSet(null, t);
-                }
-              }
-            });
-    try {
-      boolean done = p.waitFor(timeout, TimeUnit.SECONDS);
-      if (!done) {
-        p.destroyForcibly();
-        p.waitFor(5, TimeUnit.SECONDS);
-      }
-      reader.join(drainMillis);
-      if (reader.isAlive()) {
-        // Something still holds the pipe open, such as a background child.
-        forced.set(true);
-        p.descendants().forEach(ProcessHandle::destroyForcibly);
-        try {
-          raw.close();
-        } catch (IOException ignored) {
-        }
-        reader.join(forceMillis);
-      }
-      Throwable err = error.get();
-      if (err == null && reader.isAlive()) {
-        err = new IllegalStateException("Log reader did not stop");
-      }
-      return new Streamed(
-          done ? p.exitValue() : -1, !done, total.get() > maxBytes, total.get(), err);
-    } finally {
-      if (p.isAlive()) {
-        p.destroyForcibly();
-      }
-    }
+    return runtimeInstance().remove(name);
   }
 
   static void delete(Path dir) throws IOException {
-    try (var files = Files.walk(dir)) {
-      for (Path f : files.sorted(Comparator.reverseOrder()).toList()) {
-        Files.deleteIfExists(f);
-      }
-    }
+    BuildRuntime.delete(dir);
   }
 
   /** Whether the CDI container, and with it the database and transactions, is still available. */

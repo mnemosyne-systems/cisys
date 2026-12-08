@@ -85,7 +85,7 @@ public class Build extends PanacheEntity {
 
   /**
    * The Dockerfile the build generated from the workflow and ran, as it was written. Docker builds
-   * have two, the preparation first; see {@link BuildRunner#dockerfiles}.
+   * have two, the preparation first; see {@link LocalBuildExecutor#dockerfiles}.
    */
   @Column(length = MAX_DOCKERFILES)
   public String dockerfile;
@@ -112,6 +112,44 @@ public class Build extends PanacheEntity {
    */
   @Column(nullable = false)
   public boolean cancelRequested;
+
+  /** Where a build runs: on the server itself or on a remote builder. */
+  public enum Location {
+    LOCAL,
+    REMOTE
+  }
+
+  @Enumerated(EnumType.STRING)
+  @Column(nullable = false, length = 10)
+  public Location location = Location.LOCAL;
+
+  /** The builder that owns a REMOTE build; null for LOCAL builds. */
+  public Long ownerId;
+
+  /** The agent process that claimed a REMOTE build; null for LOCAL builds. */
+  @Column(length = 64)
+  public String ownerSession;
+
+  /** The builder name snapshotted when the build was claimed; display/history only. */
+  @Column(length = 255)
+  public String builderDisplayName;
+
+  /** Set when the agent acknowledged the start; null means CLAIMED rather than EXECUTING. */
+  public Instant executionAckedAt;
+
+  /** When the owned build's lease ends, by database time. */
+  public Instant leaseExpiresAt;
+
+  /** When a REMOTE build must finish at the latest, by database time. */
+  public Instant deadlineAt;
+
+  /** Why a remote build failed, shown to users; null unless the failure has a reason. */
+  @Column(length = 500)
+  public String failureReason;
+
+  /** False when the agent's log could not be verified as complete (F4 option A). */
+  @Column(nullable = false)
+  public boolean logIncomplete;
 
   public Instant startedAt;
   public Instant finishedAt;

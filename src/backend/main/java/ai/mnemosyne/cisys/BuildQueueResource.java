@@ -47,6 +47,8 @@ public class BuildQueueResource {
       String requestedBy,
       String triggerActor,
       String branch,
+      Build.Location location,
+      String builderDisplayName,
       Instant requestedAt,
       Instant startedAt) {}
 
@@ -113,6 +115,8 @@ public class BuildQueueResource {
         b.requestedBy,
         b.triggerActor,
         b.branch,
+        b.location,
+        b.builderDisplayName,
         b.requestedAt,
         b.startedAt);
   }

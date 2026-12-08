@@ -534,8 +534,66 @@ class BuildResourceTest {
   }
 
   @Test
+  @TestSecurity(user = "member", roles = "member")
+  @JwtSecurity(claims = @Claim(key = "sub", value = "other-id"))
+  void buildHistoryExposesRemoteLocationBuilderAndFailureReason() {
+    Long projectId = project(false);
+    Long buildId = build(projectId, "FAILED");
+    QuarkusTransaction.requiringNew()
+        .run(() -> {
+          Build b = Build.findById(buildId);
+          b.location = Build.Location.REMOTE;
+          b.builderDisplayName = "builder-a";
+          b.failureReason = "worker crashed";
+        });
+    String path = "/api/projects/" + projectId + "/builds";
+    given()
+        .get(path)
+        .then()
+        .statusCode(200)
+        .body(
+            "[0].location",
+            equalTo("REMOTE"),
+            "[0].builderDisplayName",
+            equalTo("builder-a"),
+            "[0].failureReason",
+            equalTo("worker crashed"));
+    given()
+        .get(path + "/" + buildId)
+        .then()
+        .statusCode(200)
+        .body(
+            "location",
+            equalTo("REMOTE"),
+            "builderDisplayName",
+            equalTo("builder-a"),
+            "failureReason",
+            equalTo("worker crashed"));
+  }
+
+  @Test
+  @TestSecurity(user = "member", roles = "member")
+  @JwtSecurity(claims = @Claim(key = "sub", value = "other-id"))
+  void localBuildsHaveNoBuilderOrFailureReason() {
+    Long projectId = project(false);
+    Long buildId = build(projectId, "PASSED");
+    String path = "/api/projects/" + projectId + "/builds";
+    given()
+        .get(path + "/" + buildId)
+        .then()
+        .statusCode(200)
+        .body(
+            "location",
+            equalTo("LOCAL"),
+            "builderDisplayName",
+            nullValue(),
+            "failureReason",
+            nullValue());
+  }
+
+  @Test
   void processOutputIsBounded() throws Exception {
-    var r = BuildRunner.command(List.of("sh", "-c", "head -c 500000 /dev/zero"), 10, 1024);
+    var r = BuildRuntime.command(List.of("sh", "-c", "head -c 500000 /dev/zero"), 10, 1024);
     assertEquals(0, r.code());
     assertTrue(r.output().endsWith("[output truncated]\n"));
     assertTrue(r.output().length() < 1100);
@@ -815,6 +873,17 @@ class BuildResourceTest {
   }
 
   @Test
+  @TestSecurity(user = "lead", roles = "lead")
+  @JwtSecurity(claims = @Claim(key = "sub", value = "owner-id"))
+  void ownerCancelsBodylessBuildWithJsonContentType() {
+    Long id = project(false);
+    Long running = build(id, "RUNNING");
+    // The browser sends a content type even when the POST has no body.
+    given().contentType("application/json").post(cancel(id, running)).then().statusCode(200);
+    assertTrue(stored(running).cancelRequested);
+  }
+
+  @Test
   @TestSecurity(user = "admin", roles = "admin")
   @JwtSecurity(claims = @Claim(key = "sub", value = "admin-id"))
   void adminCancelsPrivateBuildOfOthers() {
@@ -985,6 +1054,29 @@ class BuildResourceTest {
       assertEquals("CISYS_GIT_CURRENT", row.credentialRef);
       assertEquals("other-id", row.requestedBy);
       assertTrue(row.number > stored(b).number);
+    } finally {
+      deleteQueued(id);
+    }
+  }
+
+  @Test
+  @TestSecurity(user = "lead", roles = "lead")
+  @JwtSecurity(claims = @Claim(key = "sub", value = "owner-id"))
+  void rerunSnapshotsTheProjectsCurrentLocation() {
+    Long id = project(false);
+    Long b = finished(id, "FAILED");
+    QuarkusTransaction.requiringNew()
+        .run(() -> Project.<Project>findById(id).buildLocation = Build.Location.REMOTE);
+    try {
+      int queued =
+          given()
+              .contentType("application/json")
+              .post(rerun(id, b))
+              .then()
+              .statusCode(200)
+              .extract()
+              .path("id");
+      assertEquals(Build.Location.REMOTE, stored((long) queued).location);
     } finally {
       deleteQueued(id);
     }

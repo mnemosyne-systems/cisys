@@ -62,6 +62,114 @@ public class BuildLogs {
     flushIntervalMillis = millis;
   }
 
+  /** The advertised interval between log flushes. */
+  public long flushIntervalMillis() {
+    return flushIntervalMillis;
+  }
+
+  /** Appends bytes at the current end of the build's log. Returns the storage failure, or null. */
+  public Throwable append(long buildId, byte[] data) {
+    Writer w;
+    try {
+      w = open(buildId);
+    } catch (RuntimeException e) {
+      return e;
+    }
+    w.append(data, 0, data.length);
+    w.close();
+    return w.failure();
+  }
+
+  /** The build is not a running build owned by this builder session. */
+  static final class NotOwned extends RuntimeException {}
+
+  /** The chunk does not start where the stored log ends. */
+  static final class OffsetMismatch extends RuntimeException {
+    final long expected;
+
+    OffsetMismatch(long expected) {
+      this.expected = expected;
+    }
+  }
+
+  /** Appending this chunk would grow the log past the advertised total. */
+  static final class LogFull extends RuntimeException {}
+
+  /**
+   * Appends one builder chunk atomically. Ownership, offset, the total cap and the write happen
+   * under one transaction and one advisory lock, so two server replicas cannot both append a chunk
+   * that claims the same offset. Returns the new stored size.
+   */
+  public long appendOwned(
+      long buildId, Long builderId, String session, long offset, long maxBytes, byte[] data) {
+    return QuarkusTransaction.requiringNew()
+        .call(() -> {
+          try (Connection c = dataSource.getConnection()) {
+            lockLog(c, buildId);
+            if (!ownedRunning(c, buildId, builderId, session)) {
+              throw new NotOwned();
+            }
+            Long oid = logOid(c, buildId, true);
+            long size = 0;
+            if (oid != null) {
+              LargeObject lo = largeObjects(c).open(oid, LargeObjectManager.READ);
+              try {
+                size = lo.size64();
+              } finally {
+                lo.close();
+              }
+            }
+            if (offset != size) {
+              throw new OffsetMismatch(size);
+            }
+            if (maxBytes > 0 && size + data.length > maxBytes) {
+              throw new LogFull();
+            }
+            if (oid == null) {
+              oid = largeObjects(c).createLO(LargeObjectManager.READWRITE);
+              try (PreparedStatement s =
+                  c.prepareStatement("update build set logoid = cast(? as oid) where id = ?")) {
+                s.setLong(1, oid);
+                s.setLong(2, buildId);
+                s.executeUpdate();
+              }
+            }
+            LargeObject lo = largeObjects(c).open(oid, LargeObjectManager.READWRITE);
+            try {
+              lo.seek64(0, LargeObject.SEEK_END);
+              lo.write(data, 0, data.length);
+            } finally {
+              lo.close();
+            }
+            return size + data.length;
+          }
+        });
+  }
+
+  private static void lockLog(Connection c, long buildId) throws SQLException {
+    try (PreparedStatement s =
+        c.prepareStatement("select pg_advisory_xact_lock(hashtext('buildlog'), ?)")) {
+      s.setInt(1, (int) buildId);
+      s.execute();
+    }
+  }
+
+  private static boolean ownedRunning(Connection c, long buildId, Long builderId, String session)
+      throws SQLException {
+    try (PreparedStatement s =
+        c.prepareStatement("select status, ownerid, ownersession from build where id = ?")) {
+      s.setLong(1, buildId);
+      try (ResultSet r = s.executeQuery()) {
+        return r.next()
+            && "RUNNING".equals(r.getString(1))
+            && builderId != null
+            && builderId.equals(r.getObject(2))
+            && session != null
+            && session.equals(r.getString(3));
+      }
+    }
+  }
+
   /** For tests. */
   void failWrites(boolean fail) {
     failWrites = fail;
@@ -265,7 +373,7 @@ public class BuildLogs {
    * Never throws: a storage failure is recorded and later output is dropped, so the build is never
    * blocked.
    */
-  public final class Writer implements BuildRunner.LogSink, AutoCloseable {
+  public final class Writer implements BuildLog, AutoCloseable {
     private final long oid;
     private final ByteArrayOutputStream buffer = new ByteArrayOutputStream();
     private boolean closed;

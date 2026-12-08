@@ -71,6 +71,8 @@ CREATE TABLE IF NOT EXISTS project (
 ALTER TABLE project ADD COLUMN IF NOT EXISTS credentialref character varying(100);
 -- Added separately so that existing databases gain the column, and declared only once.
 ALTER TABLE project ADD COLUMN IF NOT EXISTS teamid bigint;
+-- Where this project's new builds run. Existing projects keep the local default.
+ALTER TABLE project ADD COLUMN IF NOT EXISTS buildlocation character varying(10) NOT NULL DEFAULT 'LOCAL';
 
 DO $$
 BEGIN
@@ -129,6 +131,89 @@ ALTER TABLE build ADD COLUMN IF NOT EXISTS logtruncated boolean NOT NULL DEFAULT
 ALTER TABLE build ADD COLUMN IF NOT EXISTS logoid lo;
 ALTER TABLE build ADD COLUMN IF NOT EXISTS pinned boolean NOT NULL DEFAULT false;
 
+-- Phase 2: a build knows where it runs, and a REMOTE build carries its owner, agent session,
+-- acknowledgement and lease. executionackedat separates CLAIMED (null) from EXECUTING (set).
+ALTER TABLE build ADD COLUMN IF NOT EXISTS location character varying(10) NOT NULL DEFAULT 'LOCAL';
+ALTER TABLE build ADD COLUMN IF NOT EXISTS ownerid bigint;
+ALTER TABLE build ADD COLUMN IF NOT EXISTS ownersession character varying(64);
+ALTER TABLE build ADD COLUMN IF NOT EXISTS executionackedat timestamp(6) with time zone;
+ALTER TABLE build ADD COLUMN IF NOT EXISTS leaseexpiresat timestamp(6) with time zone;
+ALTER TABLE build ADD COLUMN IF NOT EXISTS deadlineat timestamp(6) with time zone;
+ALTER TABLE build ADD COLUMN IF NOT EXISTS failurereason character varying(500);
+ALTER TABLE build ADD COLUMN IF NOT EXISTS logincomplete boolean NOT NULL DEFAULT false;
+
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint
+                   WHERE conname = 'build_location_check'
+                     AND conrelid = 'build'::regclass) THEN
+        ALTER TABLE build ADD CONSTRAINT build_location_check
+            CHECK (location IN ('LOCAL', 'REMOTE'));
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint
+                   WHERE conname = 'project_buildlocation_check'
+                     AND conrelid = 'project'::regclass) THEN
+        ALTER TABLE project ADD CONSTRAINT project_buildlocation_check
+            CHECK (buildlocation IN ('LOCAL', 'REMOTE'));
+    END IF;
+END $$;
+
+CREATE INDEX IF NOT EXISTS build_owner_status ON build (ownerid, status);
+
+-- Phase 3: builder registry and single-use enrolment tokens. Builds keep the display name they
+-- claimed with; there is no FK so builds outlive builder deletion.
+ALTER TABLE build ADD COLUMN IF NOT EXISTS builderdisplayname character varying(255);
+
+CREATE SEQUENCE IF NOT EXISTS builder_seq START WITH 1 INCREMENT BY 50;
+CREATE SEQUENCE IF NOT EXISTS builderenrolment_seq START WITH 1 INCREMENT BY 50;
+
+CREATE TABLE IF NOT EXISTS builder (
+    id bigint NOT NULL,
+    name character varying(100) NOT NULL,
+    status character varying(20) NOT NULL DEFAULT 'PENDING',
+    credentialhash character varying(64),
+    version character varying(50),
+    slots integer NOT NULL DEFAULT 1,
+    lastseenat timestamp(6) with time zone,
+    createdat timestamp(6) with time zone NOT NULL,
+    revokedat timestamp(6) with time zone,
+    activesession character varying(64),
+    sessionheartbeatat timestamp(6) with time zone,
+    CONSTRAINT builder_pkey PRIMARY KEY (id)
+);
+-- The case-sensitive constraint predates the lower(name) index; drop it so a database that ran
+-- Phase 3a has exactly one uniqueness guarantee.
+ALTER TABLE builder DROP CONSTRAINT IF EXISTS builder_name;
+CREATE UNIQUE INDEX IF NOT EXISTS builder_name_lower
+    ON builder (lower(name));
+CREATE UNIQUE INDEX IF NOT EXISTS builder_credential
+    ON builder (credentialhash) WHERE credentialhash IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS builderenrolment (
+    id bigint NOT NULL,
+    builderid bigint NOT NULL,
+    tokenhash character varying(64) NOT NULL,
+    expiresat timestamp(6) with time zone NOT NULL,
+    usedat timestamp(6) with time zone,
+    createdat timestamp(6) with time zone NOT NULL,
+    CONSTRAINT builderenrolment_pkey PRIMARY KEY (id),
+    CONSTRAINT builderenrolment_builder FOREIGN KEY (builderid) REFERENCES builder (id)
+        ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS builderenrolment_token
+    ON builderenrolment (tokenhash);
+
+-- Shared upload rate state, so every replica enforces the same log interval and byte window.
+CREATE TABLE IF NOT EXISTS builderlograte (
+    builderid bigint NOT NULL,
+    lastuploadat bigint NOT NULL,
+    windowsecond bigint NOT NULL,
+    windowbytes bigint NOT NULL,
+    CONSTRAINT builderlograte_pkey PRIMARY KEY (builderid),
+    CONSTRAINT builderlograte_builder FOREIGN KEY (builderid) REFERENCES builder (id)
+        ON DELETE CASCADE
+);
+
 -- Moves logs from the old output column into large objects.
 DO $$
 BEGIN
@@ -178,6 +263,9 @@ CREATE TABLE IF NOT EXISTS settings (
 ALTER TABLE build ADD COLUMN IF NOT EXISTS requestedat timestamp(6) with time zone;
 ALTER TABLE build ADD COLUMN IF NOT EXISTS repositoryurl character varying(2048);
 CREATE INDEX IF NOT EXISTS build_queue_order ON build (requestedat, id) WHERE status = 'QUEUED';
+-- The local runner claims only LOCAL rows; the remote claim uses the same partial index shape.
+CREATE INDEX IF NOT EXISTS build_location_queue
+    ON build (location, requestedat, id) WHERE status = 'QUEUED';
 -- Trend reports filter and group builds by coalesce(requestedat, startedat) within a project.
 CREATE INDEX IF NOT EXISTS build_project_requested_at ON build (projectid, (coalesce(requestedat, startedat)));
 

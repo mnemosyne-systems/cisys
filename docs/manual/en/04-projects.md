@@ -34,7 +34,7 @@ Private projects use the same page once you sign in as a direct member of the pr
 
 Leads and admins can create projects. Enter
 
-* **Name**: up to 100 letters, digits, `.`, `_` and `-`, starting with a letter or digit, for example `my-project`. The name is the project's URL, `/<name>/`. `manual`, `articles`, `home`, `images`, `users`, `reports`, `settings`, `profile`, `audit` and `queue` are reserved for the application's own pages
+* **Name**: up to 100 letters, digits, `.`, `_` and `-`, starting with a letter or digit, for example `my-project`. The name is the project's URL, `/<name>/`. `manual`, `articles`, `home`, `images`, `users`, `reports`, `settings`, `profile`, `audit`, `queue` and `builders` are reserved for the application's own pages
 * **Repository URL**: an HTTPS URL without embedded credentials, up to 2048 characters
 * **Private**: whether the project is private
 * **Team**: optional. The project is attached to a reusable team, and the creator must be a `LEAD` of that team unless they are an administrator
@@ -42,9 +42,22 @@ Leads and admins can create projects. Enter
 
 The project credential is used for branch discovery, the poller's mirror fetches, automatic builds, and manual or rerun builds that do not supply a per-build credential. When the project belongs to a team with a stored token, that token takes precedence over the environment reference; see **Credentials** below. The Commits tab reads the local mirror and does not resolve the credential itself. An admin can name another reference for one build through the API (`POST /api/projects/{id}/builds` with `credentialRef`). See **Private Git repositories** in the **Builds** chapter for a worked example. An admin can change or clear the project credential later on the project's settings page (`PUT /api/projects/{id}`) or directly through `PUT /api/projects/{id}/credential`. When a lead changes the repository URL, the credential is cleared, so it is never sent to a new host; an admin must set it again for the new repository.
 
-Admins, and the lead who owns a project, can open its settings page with the pencil button in the repositories list. **Save** applies the change and returns to the project page; **Cancel** leaves without saving. Saving keeps queued and running builds on the repository URL, branch, image, command and credential they started with; the change affects new page views and new builds. The **General** tab changes the name, URL, visibility, optional team and, for admins, the `credentialRef`; the **Team** tab manages direct project members and is separate from the reusable teams under **Users → Teams**.
+Admins, and the lead who owns a project, can open its settings page with the pencil button in the repositories list. **Save** applies the change and returns to the project page; **Cancel** leaves without saving. Saving keeps queued and running builds on the repository URL, branch, image, command and credential they started with; the change affects new page views and new builds. The **General** tab changes the name, URL, visibility, build location, optional team and, for admins, the `credentialRef`; the **Team** tab manages direct project members and is separate from the reusable teams under **Users → Teams**.
 
-**Cache** keeps the directory `$HOME/.cisys/<project name>` from one build to the next, for example for a local Maven repository (`mvn -Dmaven.repo.local=$HOME/.cisys/my-project/m2 package`). A build copies the stored cache there before the first step. After a build whose steps all passed, that directory replaces the stored cache; pull request builds use the cache but never save it. The cache is kept on the server under `cisys.cache.dir` by project id, so renaming the project keeps it; changing the repository URL or deleting the project removes it. A cache larger than `cisys.cache.max-mib` (default 2048) is not saved, and the build log says so. The project name must follow the rule above.
+## Build location
+
+A project builds on the cisys server by default. An administrator or a project `LEAD` can opt it into remote execution through the update endpoint:
+
+```http
+PUT /api/projects/{id}
+Content-Type: application/json
+
+{"name":"my-project","repositoryUrl":"https://github.com/acme/app","privateRepository":false,"buildLocation":"REMOTE"}
+```
+
+`buildLocation` accepts `LOCAL` or `REMOTE`, case-insensitively. Any other value is rejected with `400`. Omitting the field, or sending `null`, keeps the stored value, so older clients that do not know the field still work. New projects start `LOCAL`. Only an administrator or a project `LEAD` may change it; a member or another project's lead receives `403`. The change affects newly queued builds: pull request builds always run locally, and a build already queued or running keeps the location it was submitted with. On the project's settings page, choose **Local** or **Remote** under **Build location** in the **General** tab and press **Save**. Selecting **Remote** shows **Waiting for a remote builder** on a queued build until an enrolled builder claims it. See **Remote builders** in the **Builds** chapter for the operator side.
+
+**Cache** keeps the directory `$HOME/.cisys/<project name>` from one build to the next, for example for a local Maven repository (`mvn -Dmaven.repo.local=$HOME/.cisys/my-project/m2 package`). A build copies the stored cache there before the first step. After a build whose steps all passed, that directory replaces the stored cache; pull request builds use the cache but never save it. The cache is kept on the server under `cisys.cache.dir` by project id, so renaming the project keeps it; changing the repository URL or deleting the project removes it. A cache larger than `cisys.cache.max-mib` (default 2048) is not saved, and the build log says so. Remote builds do not use the cache, because it lives on the server and is not transferred to the builder. The project name must follow the rule above.
 
 Projects created before this naming rule keep working. An administrator can rename one in the database; its builds follow, because they reference the project's id:
 

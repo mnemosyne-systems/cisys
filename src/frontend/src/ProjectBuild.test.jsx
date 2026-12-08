@@ -135,3 +135,45 @@ describe("ProjectBuild re-run", () => {
     expect(onNotFound).not.toHaveBeenCalled();
   });
 });
+
+describe("ProjectBuild remote details", () => {
+  it("shows the remote location and builder", async () => {
+    renderBuild({
+      shown: {
+        ...build,
+        status: "RUNNING",
+        location: "REMOTE",
+        builderDisplayName: "builder-a",
+      },
+    });
+    expect(await screen.findByText("Remote")).toBeTruthy();
+    expect(screen.getByText("builder-a")).toBeTruthy();
+  });
+
+  it("explains a remote build waiting for a builder", async () => {
+    renderBuild({
+      shown: {
+        ...build,
+        status: "QUEUED",
+        location: "REMOTE",
+      },
+    });
+    expect(
+      await screen.findByText(
+        "Waiting for a remote builder to claim this build.",
+      ),
+    ).toBeTruthy();
+  });
+
+  it("shows the failure reason without a builder row for a local build", async () => {
+    renderBuild({
+      shown: {
+        ...build,
+        location: "LOCAL",
+        failureReason: "worker crashed",
+      },
+    });
+    expect(await screen.findByText("worker crashed")).toBeTruthy();
+    expect(screen.getByText("Local")).toBeTruthy();
+  });
+});

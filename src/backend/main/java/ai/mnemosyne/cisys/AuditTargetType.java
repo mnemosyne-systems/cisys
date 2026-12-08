@@ -24,5 +24,6 @@ public enum AuditTargetType {
   REPORT_PLUGIN,
   ARTICLE,
   BUILD,
+  BUILDER,
   WEBHOOK
 }

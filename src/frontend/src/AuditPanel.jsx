@@ -40,6 +40,7 @@ const TARGETS = [
   "REPORT_PLUGIN",
   "ARTICLE",
   "BUILD",
+  "BUILDER",
   "WEBHOOK",
 ];
 

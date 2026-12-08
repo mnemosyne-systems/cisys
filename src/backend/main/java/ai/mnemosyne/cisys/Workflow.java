@@ -535,7 +535,7 @@ public record Workflow(
 
   /**
    * What a build may start {@code FROM}: an image ID, or the runner's tag of one for a single build
-   * ({@code BuildRunner#baseTag}), which also names the builder's working containers.
+   * ({@code BuildRuntime#baseTag}), which also names the builder's working containers.
    */
   static final String BASE = "[0-9a-f]{64}|localhost/cisys-build-[0-9]+-base";
 

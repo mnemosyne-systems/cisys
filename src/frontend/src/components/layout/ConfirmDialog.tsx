@@ -24,6 +24,7 @@ type ConfirmDialogProps = {
   message: React.ReactNode;
   confirmLabel?: string;
   cancelLabel?: string;
+  confirmIcon?: React.ReactNode;
   onConfirm: () => void;
   onCancel: () => void;
 };
@@ -39,6 +40,7 @@ export default function ConfirmDialog({
   message,
   confirmLabel = "Delete",
   cancelLabel = "Cancel",
+  confirmIcon,
   onConfirm,
   onCancel,
 }: ConfirmDialogProps) {
@@ -71,7 +73,7 @@ export default function ConfirmDialog({
             aria-label={confirmLabel}
             onClick={onConfirm}
           >
-            <Trash2 size={16} aria-hidden="true" />
+            {confirmIcon ?? <Trash2 size={16} aria-hidden="true" />}
           </Button>
         </AlertDialogFooter>
       </AlertDialogContent>

@@ -369,6 +369,50 @@ describe("audit navigation", () => {
   });
 });
 
+describe("builder navigation", () => {
+  it("is hidden from non-admins", async () => {
+    keycloakMock.init.mockResolvedValue(true);
+    render(<App />);
+    await screen.findByRole("button", { name: "Projects" }, FIND);
+    expect(screen.queryByRole("button", { name: "Builders" })).toBeNull();
+  });
+
+  it("opens the builders page for admins", async () => {
+    keycloakMock.init.mockResolvedValue(true);
+    fetchMock.mockImplementation((input) => {
+      const url = new URL(String(input));
+      if (url.pathname === "/api/session")
+        return json({ username: "admin", subject: "admin", roles: ["admin"] });
+      if (url.pathname === "/api/builders")
+        return json([
+          {
+            id: 1,
+            name: "builder-a",
+            status: "ONLINE",
+            slots: 2,
+            runningBuilds: 0,
+            version: null,
+            lastSeenAt: null,
+            createdAt: "2026-01-02T03:04:05Z",
+            revokedAt: null,
+          },
+        ]);
+      return fetchResponse(input);
+    });
+    render(<App />);
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Builders" }, FIND),
+    );
+    expect(await screen.findByText("builder-a", {}, FIND)).toBeTruthy();
+    expect(
+      screen
+        .getByRole("button", { name: "Builders" })
+        .getAttribute("aria-current"),
+    ).toBe("page");
+  });
+});
+
 describe("signed-in home statistics", () => {
   it("loads public statistics when opening /home directly while signed in", async () => {
     keycloakMock.init.mockResolvedValue(true);

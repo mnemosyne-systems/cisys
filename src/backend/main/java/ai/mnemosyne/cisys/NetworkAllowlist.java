@@ -68,6 +68,20 @@ record NetworkAllowlist(List<String> entries) {
         .orElseThrow(() -> new IllegalArgumentException("A host is required"));
   }
 
+  /** Test-only: accepts loopback literals without the production protected-address check. */
+  static NetworkAllowlist ofTestLoopbackHosts(List<String> values) {
+    Set<String> result = new LinkedHashSet<>();
+    for (String value : values) {
+      if (value != null) {
+        String entry = value.strip().toLowerCase(Locale.ROOT);
+        if (!entry.isEmpty()) {
+          result.add(entry);
+        }
+      }
+    }
+    return new NetworkAllowlist(List.copyOf(result));
+  }
+
   /** Throws {@link IllegalArgumentException} with a message safe to show to an admin. */
   static NetworkAllowlist of(List<String> values) {
     if (values == null) {

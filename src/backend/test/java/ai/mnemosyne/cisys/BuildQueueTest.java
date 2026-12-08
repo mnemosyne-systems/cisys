@@ -12,7 +12,9 @@ import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -363,6 +365,16 @@ class BuildQueueTest {
   }
 
   @Test
+  void oneRuntimeInstancePerRunnerSoItsCgroupProbeRunsOnce() {
+    BuildRunner own = new BuildRunner();
+    own.runtime = "podman";
+    BuildRuntime first = own.runtimeInstance();
+    assertSame(first, own.runtimeInstance());
+    own.runtime = "docker";
+    assertNotSame(first, own.runtimeInstance(), "a changed runtime recreates the instance");
+  }
+
+  @Test
   void recoveryRemovesOrphanedContainersAndCheckoutDirectories() throws Exception {
     Path root = Files.createTempDirectory("cisys-recovery-");
     Path stale = Files.createDirectory(root.resolve("cisys-old"));
@@ -383,23 +395,23 @@ class BuildQueueTest {
         (args, timeout, limit) -> {
           calls.add(List.copyOf(args));
           if (args.get(1).equals("info")) {
-            return new BuildRunner.Result(0, false, "systemd\n");
+            return new BuildRuntime.Result(0, false, "systemd\n");
           }
           if (args.get(1).equals("ps")) {
-            return new BuildRunner.Result(
+            return new BuildRuntime.Result(
                 0,
                 false,
                 "cisys-build-1\ncisys-build-2\ncisys-build-5-base-working-container\nunrelated\n");
           }
           if (args.get(1).equals("images")) {
-            return new BuildRunner.Result(
+            return new BuildRuntime.Result(
                 0,
                 false,
                 "localhost/cisys-build-3\nlocalhost/cisys-build-4-prepare\n"
                     + "localhost/cisys-build-5-base\n"
                     + "docker.io/library/alpine\nlocalhost/cisys-build-x\n");
           }
-          return new BuildRunner.Result(0, false, "");
+          return new BuildRuntime.Result(0, false, "");
         };
     restarted.logs = logs;
     restarted.concurrency = 1;
@@ -431,21 +443,21 @@ class BuildQueueTest {
       assertEquals(Build.Status.FAILED, read(interrupted.id).status);
     } finally {
       restarted.stop();
-      BuildRunner.delete(root);
+      BuildRuntime.delete(root);
     }
   }
 
   @Test
   void removeBaseRemovesTheBuildsWorkingContainersThenItsTag() {
     List<List<String>> calls = new CopyOnWriteArrayList<>();
-    BuildRunner r = new BuildRunner();
-    r.runtime = "podman";
-    r.commands =
-        (args, timeout, limit) -> {
-          calls.add(List.copyOf(args));
-          return new BuildRunner.Result(0, false, args.get(1).equals("ps") ? "a1\nb2\n" : "");
-        };
-    r.removeBase(BuildRunner.baseTag(7), BuildRunner.slice(7), null);
+    BuildRuntime r =
+        new BuildRuntime(
+            "podman",
+            (args, timeout, limit) -> {
+              calls.add(List.copyOf(args));
+              return new BuildRuntime.Result(0, false, args.get(1).equals("ps") ? "a1\nb2\n" : "");
+            });
+    r.removeBase(BuildRuntime.baseTag(7), BuildRuntime.slice(7), null);
     assertEquals(
         List.of(
             systemctl("stop", "cisys-build-7.slice"),
@@ -488,9 +500,9 @@ class BuildQueueTest {
     restarted.commands =
         (args, timeout, limit) -> {
           if (args.get(1).equals("ps")) {
-            return new BuildRunner.Result(0, false, "cisys-build-1\n");
+            return new BuildRuntime.Result(0, false, "cisys-build-1\n");
           }
-          return new BuildRunner.Result(1, false, "container runtime unavailable");
+          return new BuildRuntime.Result(1, false, "container runtime unavailable");
         };
     restarted.logs = logs;
     restarted.concurrency = 1;
@@ -635,7 +647,7 @@ class BuildQueueTest {
     runner.kill(handle);
     long start = System.nanoTime();
     var r =
-        BuildRunner.stream(
+        BuildRuntime.stream(
             List.of("sleep", "60"),
             30,
             (bytes, off, len) -> {},
@@ -664,7 +676,7 @@ class BuildQueueTest {
             });
     long start = System.nanoTime();
     var r =
-        BuildRunner.stream(
+        BuildRuntime.stream(
             List.of("sleep", "60"),
             30,
             (bytes, off, len) -> {},
