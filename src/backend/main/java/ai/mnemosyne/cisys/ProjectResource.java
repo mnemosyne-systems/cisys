@@ -484,6 +484,7 @@ public class ProjectResource {
           ProjectBranch.delete("projectId", id);
           ProjectPullRequest.delete("projectId", id);
           BuildSchedule.delete("projectId", id);
+          ProjectSecret.delete("projectId", id);
           p.delete();
           audit.success(
               AuditAction.PROJECT_DELETE,
@@ -627,6 +628,10 @@ public class ProjectResource {
       p.credentialRef = credential(input.privateRepository(), input.credentialRef());
     } else if (urlChanged || !input.privateRepository()) {
       p.credentialRef = null;
+    }
+    // Nor the project's secrets.
+    if (!admin && urlChanged) {
+      ProjectSecret.delete("projectId", id);
     }
     try {
       p.persistAndFlush();

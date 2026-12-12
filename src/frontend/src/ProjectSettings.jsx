@@ -25,6 +25,11 @@ import ProjectMembers from "./ProjectMembers";
 import ProjectSchedules from "./ProjectSchedules";
 import { diffSchedules, toDraft as toScheduleDraft } from "./schedule-diff";
 import { diffMembers, toMap } from "./member-diff";
+import ProjectSecrets, {
+  secretRows,
+  secretsBody,
+  secretsChanged,
+} from "./ProjectSecrets";
 import { badgeMarkdown } from "./build-format";
 import WebhooksPanel from "./WebhooksPanel";
 import { body as webhookBody, diffWebhooks, toDraft } from "./webhook-diff";
@@ -69,6 +74,9 @@ export default function ProjectSettings({
   const [originalMembers, setOriginalMembers] = useState(null); // null while loading / before Team is opened
   const [draftMembers, setDraftMembers] = useState(null);
   const [memberLoadError, setMemberLoadError] = useState("");
+  const [originalSecrets, setOriginalSecrets] = useState(null);
+  const [draftSecrets, setDraftSecrets] = useState([]);
+  const [secretsLoadError, setSecretsLoadError] = useState("");
   // Usernames offered by the Team tab's Add drop-down: the users the Users page lists.
   const [users, setUsers] = useState(null);
   const [originalHooks, setOriginalHooks] = useState(null);
@@ -154,6 +162,25 @@ export default function ProjectSettings({
     // loadHooks only reads props that are already dependencies.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tab, api, project.id, originalHooks]);
+
+  useEffect(() => {
+    if (originalSecrets !== null || secretsLoadError) return;
+    let active = true;
+    api(`/projects/${project.id}/secrets`)
+      .then((data) => {
+        if (!active) return;
+        const list = Array.isArray(data) ? data : [];
+        setOriginalSecrets(list);
+        setDraftSecrets(secretRows(list));
+      })
+      .catch((e) => {
+        if (!active) return;
+        setSecretsLoadError(e?.message || "Unable to load the secrets.");
+      });
+    return () => {
+      active = false;
+    };
+  }, [api, project.id, originalSecrets, secretsLoadError]);
 
   // The users that can be added load once, the first time the Team tab is opened.
   useEffect(() => {
@@ -257,8 +284,14 @@ export default function ProjectSettings({
       ? diffSchedules(originalSchedules, draftSchedules)
       : null;
   const schedulesDirty = schedulePlan?.changed ?? false;
+  const secretsDirty = secretsChanged(originalSecrets, draftSecrets);
   const dirty =
-    repoDirty || teamDirty || membersDirty || hooksDirty || schedulesDirty;
+    repoDirty ||
+    teamDirty ||
+    membersDirty ||
+    hooksDirty ||
+    schedulesDirty ||
+    secretsDirty;
 
   // Warn before accidentally leaving with unsaved changes.
   const dirtyRef = React.useRef(dirty);
@@ -522,9 +555,13 @@ export default function ProjectSettings({
     }
     if (tab === "general") {
       let committed = null;
+      // A lead's new repository URL deletes the project's secrets on the server.
+      let secretsCleared = false;
       try {
         if (repoDirty) {
           committed = await repoPut();
+          secretsCleared =
+            !isAdmin && committed.repositoryUrl !== repoSnapshot.url;
         }
         if (teamDirty) {
           committed = await api(`/projects/${project.id}/team-assignment`, {
@@ -534,6 +571,16 @@ export default function ProjectSettings({
         }
         if (committed) {
           applySaved(committed, true);
+          committed = null;
+        }
+        if (secretsCleared) {
+          // Only the values typed so far are left to store, from the Secrets tab.
+          setOriginalSecrets([]);
+          setDraftSecrets(
+            draftSecrets
+              .filter((row) => row.value !== "")
+              .map((row) => ({ ...row, stored: false })),
+          );
         }
       } catch (e) {
         if (committed) {
@@ -543,6 +590,23 @@ export default function ProjectSettings({
           applySaved(committed, false);
         }
         setError(e.message || "Unable to save the project.");
+      } finally {
+        setBusy(false);
+      }
+      return;
+    }
+    if (tab === "secrets") {
+      try {
+        const saved = await api(`/projects/${project.id}/secrets`, {
+          method: "PUT",
+          body: JSON.stringify(secretsBody(draftSecrets)),
+        });
+        const list = Array.isArray(saved) ? saved : [];
+        setOriginalSecrets(list);
+        setDraftSecrets(secretRows(list));
+        setSuccess("Secrets saved.");
+      } catch (e) {
+        setError(e.message || "Unable to save the secrets.");
       } finally {
         setBusy(false);
       }
@@ -616,6 +680,11 @@ export default function ProjectSettings({
       setError("");
       return;
     }
+    if (tab === "secrets") {
+      setDraftSecrets(secretRows(originalSecrets));
+      setError("");
+      return;
+    }
     if (tab === "webhooks") {
       setDraftHooks(toDraft(originalHooks));
       setError("");
@@ -634,13 +703,15 @@ export default function ProjectSettings({
   const tabDirty =
     tab === "general"
       ? repoDirty || teamDirty
-      : tab === "team"
-        ? membersDirty
-        : tab === "webhooks"
-          ? hooksDirty
-          : tab === "schedules"
-            ? schedulesDirty
-            : false;
+      : tab === "secrets"
+        ? secretsDirty
+        : tab === "team"
+          ? membersDirty
+          : tab === "webhooks"
+            ? hooksDirty
+            : tab === "schedules"
+              ? schedulesDirty
+              : false;
 
   return (
     <main className="page-container">
@@ -690,6 +761,7 @@ export default function ProjectSettings({
         <TabsList>
           <TabsTrigger value="general">General</TabsTrigger>
           <TabsTrigger value="team">{t("projects.team")}</TabsTrigger>
+          <TabsTrigger value="secrets">Secrets</TabsTrigger>
           <TabsTrigger value="webhooks">{t("webhooks.tab")}</TabsTrigger>
           {schedulesEnabled && (
             <TabsTrigger value="schedules">Schedules</TabsTrigger>
@@ -840,6 +912,23 @@ export default function ProjectSettings({
             user={user}
             isAdmin={isAdmin}
             effectiveRole={project.effectiveRole}
+            busy={busy}
+          />
+        </TabsContent>
+        <TabsContent
+          value="secrets"
+          forceMount
+          className="data-[state=inactive]:hidden"
+        >
+          <ProjectSecrets
+            original={originalSecrets}
+            draft={draftSecrets}
+            onDraftChange={(next) => {
+              setSuccess("");
+              setDraftSecrets(next);
+            }}
+            onRetry={() => setSecretsLoadError("")}
+            loadError={secretsLoadError}
             busy={busy}
           />
         </TabsContent>

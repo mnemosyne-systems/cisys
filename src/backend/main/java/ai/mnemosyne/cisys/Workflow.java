@@ -8,6 +8,7 @@
 
 package ai.mnemosyne.cisys;
 
+import com.fasterxml.jackson.annotation.JsonCreator;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import java.io.IOException;
 import java.nio.file.Files;
@@ -113,13 +114,54 @@ public record Workflow(
    */
   public record Artifact(String name, String path) {}
 
+  /** The project secrets the workflow, its jobs and its steps read, in the order of the file. */
+  public Set<String> secrets() {
+    Set<String> names = new java.util.LinkedHashSet<>();
+    addSecrets(names, environment);
+    if (jobs != null) {
+      for (Job job : jobs) {
+        addSecrets(names, job.environment());
+        if (job.steps() != null) {
+          for (Step step : job.steps()) {
+            addSecrets(names, step.environment());
+          }
+        }
+      }
+    }
+    return names;
+  }
+
+  private static void addSecrets(Set<String> names, List<Variable> environment) {
+    if (environment != null) {
+      for (Variable v : environment) {
+        if (v.secret() != null) {
+          names.add(v.secret());
+        }
+      }
+    }
+  }
+
   /** Whether the workflow lists artifacts. */
   public boolean hasArtifacts() {
     return artifacts != null && !artifacts.isEmpty();
   }
 
-  /** One entry of an {@code environment} list. */
-  public record Variable(String name, String value) {}
+  /**
+   * One entry of an {@code environment} list: exactly one of {@code value} and {@code secret}, the
+   * name of a project secret that the step reads from a secret mount when it runs.
+   */
+  public record Variable(String name, String value, String secret) {
+    /** The constructor the workflow is read with. */
+    @JsonCreator
+    public Variable {}
+
+    public Variable(String name, String value) {
+      this(name, value, null);
+    }
+  }
+
+  /** Where a step reads the secret mounts. */
+  static final String SECRETS_DIR = "/run/secrets/";
 
   /**
    * One entry of the workflow's {@code dependencies} list: {@code value} is the package to install,
@@ -373,8 +415,22 @@ public record Workflow(
       if (!seen.add(v.name())) {
         throw new InvalidWorkflowException(at + ".name " + v.name() + " appears more than once");
       }
+      if (v.value() != null && v.secret() != null) {
+        throw new InvalidWorkflowException(at + " has both value and secret");
+      }
+      if (v.secret() != null) {
+        if (!ProjectSecretResource.NAME.matcher(v.secret()).matches()) {
+          throw new InvalidWorkflowException(
+              at
+                  + ".secret '"
+                  + v.secret()
+                  + "' must be a secret name: letters, digits and _, not starting with a digit");
+        }
+        continue;
+      }
       if (v.value() == null) {
-        throw new InvalidWorkflowException(at + ".value is required; use \"\" for an empty one");
+        throw new InvalidWorkflowException(
+            at + ".value is required; use \"\" for an empty one, or secret for a project secret");
       }
       if (v.value().length() > MAX_COMMAND) {
         throw new InvalidWorkflowException(
@@ -468,7 +524,17 @@ public record Workflow(
    * every step passed, moved to {@value #SAVED_CACHE}.
    */
   public String containerfile(String baseId, boolean network, String cacheName) {
-    return containerfile(baseId, network, WAIT_SECONDS, true, true, cacheName);
+    return containerfile(baseId, network, cacheName, Set.of());
+  }
+
+  /**
+   * As {@link #containerfile(String, boolean, String)}, with the project secrets {@code secrets}
+   * mounted into every step under {@link #SECRETS_DIR}, readable by the build user only. A secret
+   * mount is not part of any layer, so the values reach neither this file nor the image.
+   */
+  public String containerfile(
+      String baseId, boolean network, String cacheName, Set<String> secrets) {
+    return containerfile(baseId, network, WAIT_SECONDS, true, true, cacheName, secrets);
   }
 
   String containerfile(String baseId, int waitSeconds) {
@@ -530,7 +596,7 @@ public record Workflow(
    * {@link #PROXY}.
    */
   String containerfile(String baseId, boolean network, int waitSeconds) {
-    return containerfile(baseId, network, waitSeconds, true, true, null);
+    return containerfile(baseId, network, waitSeconds, true, true, null, Set.of());
   }
 
   /**
@@ -562,7 +628,7 @@ public record Workflow(
    * this file has no per-{@code RUN} flags.
    */
   String stepsContainerfile(String preparedImage, boolean network, int waitSeconds) {
-    return containerfile(preparedImage, network, waitSeconds, false, false, null);
+    return containerfile(preparedImage, network, waitSeconds, false, false, null, Set.of());
   }
 
   String stepsContainerfile(String preparedImage, boolean network) {
@@ -574,7 +640,7 @@ public record Workflow(
    * cacheName}.
    */
   String stepsContainerfile(String preparedImage, boolean network, String cacheName) {
-    return containerfile(preparedImage, network, WAIT_SECONDS, false, false, cacheName);
+    return containerfile(preparedImage, network, WAIT_SECONDS, false, false, cacheName, Set.of());
   }
 
   private String containerfile(
@@ -583,8 +649,12 @@ public record Workflow(
       int waitSeconds,
       boolean installToolsAndDependencies,
       boolean perRunNetworkFlags,
-      String cacheName) {
+      String cacheName,
+      Set<String> secrets) {
     String cache = cacheName == null ? null : cacheDir(cacheName);
+    if (!secrets.isEmpty() && !perRunNetworkFlags) {
+      throw new IllegalArgumentException("Secrets need per-RUN mounts");
+    }
     if (installToolsAndDependencies && !baseId.matches(BASE)) {
       throw new IllegalArgumentException("Not an image ID: " + baseId);
     }
@@ -683,12 +753,25 @@ public record Workflow(
           .append(cache)
           .append('\n');
     }
+    StringBuilder mounts = new StringBuilder();
+    String owner = BUILD_USER.replace(":", ",gid=");
+    for (String secret : secrets) {
+      if (!ProjectSecretResource.NAME.matcher(secret).matches()) {
+        throw new IllegalArgumentException("Not a secret name: " + secret);
+      }
+      mounts
+          .append("--mount=type=secret,id=")
+          .append(secret)
+          .append(",uid=")
+          .append(owner)
+          .append(",mode=0400 ");
+    }
     List<String> runs = runs(waitSeconds, hasArtifacts());
     for (int i = 0; i < runs.size(); i++) {
       run(
           f,
           readable,
-          flags,
+          flags + mounts,
           ". "
               + ENVIRONMENT_FILE
               + " || exit 1\n"
@@ -1029,7 +1112,15 @@ public record Workflow(
     StringBuilder s = new StringBuilder();
     if (environment != null) {
       environment.forEach(v ->
-          s.append("export ").append(v.name()).append('=').append(quote(v.value())).append('\n'));
+          s.append("export ")
+              .append(v.name())
+              .append('=')
+              // A secret name is validated, so it needs no quoting.
+              .append(
+                  v.secret() == null
+                      ? quote(v.value())
+                      : "\"$(cat " + SECRETS_DIR + v.secret() + " 2>/dev/null)\"")
+              .append('\n'));
     }
     return s.toString();
   }

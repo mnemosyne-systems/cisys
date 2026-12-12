@@ -17,6 +17,7 @@ public enum AuditAction {
   PROJECT_CREATE("project.create"),
   PROJECT_UPDATE("project.update"),
   PROJECT_CREDENTIAL_UPDATE("project.credential.update"),
+  PROJECT_SECRETS_UPDATE("project.secrets.update"),
   PROJECT_DELETE("project.delete"),
   PROJECT_MEMBER_ADD("project.member.add"),
   PROJECT_MEMBER_ROLE("project.member.role"),

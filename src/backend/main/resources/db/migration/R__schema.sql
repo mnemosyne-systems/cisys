@@ -705,6 +705,21 @@ CREATE INDEX IF NOT EXISTS notificationdelivery_comment
     ON notificationdelivery (commentid) WHERE commentid IS NOT NULL;
 CREATE INDEX IF NOT EXISTS notificationdelivery_recipient
     ON notificationdelivery (recipientsubject, id DESC);
+CREATE SEQUENCE IF NOT EXISTS webhookdelivery_seq START WITH 1 INCREMENT BY 50;
+
+-- Values a workflow reads with secret: NAME, AES-GCM encrypted for the project and name. They go
+-- with the project.
+CREATE TABLE IF NOT EXISTS projectsecret (
+    id bigint NOT NULL,
+    projectid bigint NOT NULL,
+    name character varying(100) NOT NULL,
+    value bytea NOT NULL,
+    updatedat timestamp(6) with time zone NOT NULL,
+    CONSTRAINT projectsecret_pkey PRIMARY KEY (id),
+    CONSTRAINT projectsecret_project FOREIGN KEY (projectid) REFERENCES project (id) ON DELETE CASCADE,
+    CONSTRAINT projectsecret_project_name UNIQUE (projectid, name)
+);
+CREATE SEQUENCE IF NOT EXISTS projectsecret_seq START WITH 1 INCREMENT BY 50;
 
 -- Ensure the singleton settings row exists so pessimistic locks always have a row to lock.
 INSERT INTO settings (id) VALUES (1) ON CONFLICT (id) DO NOTHING;
