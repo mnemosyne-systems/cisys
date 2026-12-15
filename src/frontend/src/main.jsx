@@ -45,6 +45,7 @@ import { Card, CardHeader, CardTitle, CardContent } from "./components/ui/card";
 import AppFooter from "./components/layout/AppFooter";
 import PageHeader from "./components/layout/PageHeader";
 import ProfilePage from "./ProfilePage";
+import HomePage from "./HomePage";
 import ImagesPanel from "./ImagesPanel";
 import SettingsPanel from "./SettingsPanel";
 import UsersPage from "./UsersPage";
@@ -52,7 +53,6 @@ import AuditPanel from "./AuditPanel";
 import QueuePanel from "./QueuePanel";
 import BuildStatistics from "./BuildStatistics";
 import PublicHome from "./PublicHome";
-import PublicStats from "./PublicStats";
 import ProjectBuilds from "./ProjectBuilds";
 import ProjectBuild from "./ProjectBuild";
 import ProjectSettings from "./ProjectSettings";
@@ -291,12 +291,6 @@ function AppPage() {
       // Keycloak is unreachable: still show the public page; Sign in retries the login.
       .catch(() => showPublic());
   }, [loadPublicStats]);
-
-  useEffect(() => {
-    if (mode === "app" && ready && page === "home") {
-      void loadPublicStats();
-    }
-  }, [mode, ready, page, loadPublicStats]);
 
   // Leaving a page, Back included, waits for an added project and asks about unsaved settings.
   const blocker = useBlocker(
@@ -591,7 +585,6 @@ function AppPage() {
             onClick={(event) => {
               event.preventDefault();
               go("home");
-              void loadPublicStats();
             }}
           >
             <img
@@ -777,9 +770,11 @@ function AppPage() {
           />
         )
       ) : page === "home" ? (
-        <main id="home" className="page-container">
-          <PublicStats stats={stats} statsError={statsError} />
-        </main>
+        <HomePage
+          api={api}
+          onOpenProject={openProject}
+          onOpenBuild={openBuild}
+        />
       ) : page === "profile" ? (
         <ProfilePage api={api} user={user} role={role} />
       ) : page === "images" && user.roles.includes("admin") ? (

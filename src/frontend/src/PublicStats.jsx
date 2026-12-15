@@ -57,7 +57,7 @@ export function StatTile({ icon: Icon, label, value }) {
 }
 
 /**
- * Statistics for the public projects of the instance, shown on the public front page and the signed-in home page.
+ * Statistics for the public projects of the instance, shown on the public front page.
  * Presentation only: `stats` is undefined while loading, `statsError` is set when loading failed.
  */
 export default function PublicStats({ stats, statsError }) {

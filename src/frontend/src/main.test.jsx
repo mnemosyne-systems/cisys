@@ -116,6 +116,22 @@ function fetchResponse(input) {
   )
     return json(branding);
   if (url.pathname === "/api/stats/public") return json(stats);
+  if (url.pathname === "/api/home")
+    return json({
+      counts: { projects: 1, running: 0, queued: 0, failing: 0 },
+      projects: [
+        {
+          id: 1,
+          name: "demo",
+          privateRepository: false,
+          effectiveRole: "LEAD",
+          lastBuild: null,
+          running: 0,
+          queued: 0,
+        },
+      ],
+      builds: [],
+    });
   if (url.pathname === "/api/session")
     return json({ username: "lead", subject: "lead", roles: ["lead"] });
   if (url.pathname === "/api/projects") return json([project]);
@@ -369,17 +385,22 @@ describe("audit navigation", () => {
   });
 });
 
-describe("signed-in home statistics", () => {
-  it("loads public statistics when opening /home directly while signed in", async () => {
+describe("signed-in home page", () => {
+  it("loads the user's own home when opening /home directly while signed in", async () => {
     keycloakMock.init.mockResolvedValue(true);
     goTo("/home");
     render(<App />);
 
-    expect(await screen.findByText("Public projects", {}, FIND)).toBeTruthy();
+    expect(await screen.findByText("My projects", {}, FIND)).toBeTruthy();
+    expect(
+      fetchMock.mock.calls.some(([input]) =>
+        String(input).endsWith("/api/home"),
+      ),
+    ).toBe(true);
     expect(
       fetchMock.mock.calls.some(([input]) =>
         String(input).endsWith("/api/stats/public"),
       ),
-    ).toBe(true);
+    ).toBe(false);
   });
 });
