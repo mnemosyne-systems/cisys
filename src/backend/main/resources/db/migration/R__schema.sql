@@ -518,12 +518,14 @@ CREATE TABLE IF NOT EXISTS buildreport (
     format character varying(10) NOT NULL,
     content text NOT NULL,
     truncated boolean NOT NULL,
+    exitcode integer,
     createdat timestamp(6) with time zone NOT NULL,
     CONSTRAINT buildreport_pkey PRIMARY KEY (id),
     CONSTRAINT buildreport_build FOREIGN KEY (buildid) REFERENCES build (id) ON DELETE CASCADE,
     CONSTRAINT buildreport_format_check CHECK (format IN ('TEXT', 'HTML'))
 );
 CREATE INDEX IF NOT EXISTS buildreport_build ON buildreport (buildid);
+ALTER TABLE buildreport ADD COLUMN IF NOT EXISTS exitcode integer;
 
 -- Files a build's workflow listed under artifacts, each in a large object. They go with the build,
 -- and the lo_manage trigger unlinks the content. Only BuildArtifacts reads and writes them.

@@ -48,6 +48,20 @@ class BuildReportTest {
     }
   }
 
+  /** A report type that returns output with a non-zero exit code, like a rejected review. */
+  @ApplicationScoped
+  static class AdvisoryReport implements ReportType {
+    @Override
+    public String type() {
+      return "advisory";
+    }
+
+    @Override
+    public Report run(Context context) {
+      return new Report(Format.TEXT, "## Review\nrejected\n", 1);
+    }
+  }
+
   static final String WORKFLOW =
       """
       name: main
@@ -105,7 +119,7 @@ class BuildReportTest {
     assertEquals(
         List.of(
             "Report List done",
-            "Report Broken failed: IllegalStateException",
+            "Report Broken failed: IllegalStateException: boom",
             "Report Nobody skipped: no report type missing"),
         log);
     given()
@@ -120,6 +134,42 @@ class BuildReportTest {
         .body("[0].content", containsString("Java: openjdk25-jdk"))
         .body("[0].content", containsString("  README.md\n"))
         .body("[0].content", containsString("  src/main.c\n"));
+  }
+
+  @Test
+  void anAdvisoryReportIsStoredWithItsExitCode() {
+    Seeded s = seed(false);
+    List<String> log = new ArrayList<>();
+    String workflow =
+        """
+        name: main
+        container: alpine:3.23
+        dependencies:
+          - name: Java
+            value: openjdk25-jdk
+        jobs:
+          - job: Test
+            steps:
+              - name: Test
+                run: make test
+        reports:
+          advisory:
+            - name: Review
+        """;
+
+    runner.runReports(s.buildId(), Workflow.parse(workflow), checkout, false, log::add);
+
+    given()
+        .get("/api/project-pages/" + s.name().toLowerCase() + "/builds/" + s.buildId() + "/reports")
+        .then()
+        .statusCode(200)
+        .body("$", hasSize(1))
+        .body("[0].name", equalTo("Review"))
+        .body("[0].content", equalTo("## Review\nrejected\n"))
+        .body("[0].exitCode", equalTo(1));
+
+    Build stored = QuarkusTransaction.requiringNew().call(() -> Build.findById(s.buildId()));
+    assertEquals(Build.Status.PASSED, stored.status);
   }
 
   @Test

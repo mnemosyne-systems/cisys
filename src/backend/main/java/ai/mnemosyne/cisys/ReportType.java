@@ -47,7 +47,11 @@ public interface ReportType {
   }
 
   /** The report's content and how the build page shows it. */
-  record Report(Format format, String content) {}
+  record Report(Format format, String content, Integer exitCode) {
+    public Report(Format format, String content) {
+      this(format, content, null);
+    }
+  }
 
   /** Text is shown as is; HTML is shown in a sandboxed frame without scripts. */
   enum Format {

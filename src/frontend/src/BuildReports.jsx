@@ -7,6 +7,7 @@
  */
 
 import React, { useEffect, useState } from "react";
+import { useTranslation } from "react-i18next";
 import { Card, CardContent, CardHeader, CardTitle } from "./components/ui/card";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "./components/ui/tabs";
 
@@ -15,6 +16,7 @@ import { Tabs, TabsList, TabsTrigger, TabsContent } from "./components/ui/tabs";
  * frame with an empty sandbox, so it cannot run scripts or reach the page.
  */
 export default function BuildReports({ name, buildId, load }) {
+  const { t } = useTranslation();
   const [state, setState] = useState({ base: "", reports: [], error: "" });
   const base = `/project-pages/${encodeURIComponent(name)}/builds/${buildId}/reports`;
 
@@ -75,6 +77,11 @@ export default function BuildReports({ name, buildId, load }) {
                 <pre className="build-report">{r.content}</pre>
               )}
               {r.truncated && <p>The report was cut at its size limit.</p>}
+              {r.exitCode !== null &&
+                r.exitCode !== undefined &&
+                r.exitCode !== 0 && (
+                  <p>{t("buildReports.exitCode", { code: r.exitCode })}</p>
+                )}
             </TabsContent>
           ))}
         </Tabs>

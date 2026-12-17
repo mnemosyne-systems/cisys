@@ -7,6 +7,7 @@
  */
 
 import React from "react";
+import "./i18n";
 import {
   cleanup,
   fireEvent,
@@ -59,6 +60,42 @@ describe("BuildReports", () => {
     expect(
       screen.getByText("The report was cut at its size limit."),
     ).toBeTruthy();
+  });
+
+  it("shows the exit code of an advisory report", async () => {
+    const load = vi.fn().mockResolvedValue([
+      {
+        type: "orangu",
+        name: "Review",
+        format: "TEXT",
+        content: "## Review\nrejected\n",
+        truncated: false,
+        exitCode: 1,
+      },
+    ]);
+    render(<BuildReports name="p" buildId={1} load={load} />);
+    expect(await screen.findByText("## Review rejected")).toBeTruthy();
+    expect(
+      screen.getByText("The report program exited with code 1."),
+    ).toBeTruthy();
+  });
+
+  it("does not show an exit code for a successful report", async () => {
+    const load = vi.fn().mockResolvedValue([
+      {
+        type: "list",
+        name: "List",
+        format: "TEXT",
+        content: "README.md",
+        truncated: false,
+        exitCode: 0,
+      },
+    ]);
+    render(<BuildReports name="p" buildId={1} load={load} />);
+    expect(await screen.findByText("README.md")).toBeTruthy();
+    expect(
+      screen.queryByText(/The report program exited with code/),
+    ).toBeNull();
   });
 
   it("clears previous reports and errors when switching builds", async () => {

@@ -114,7 +114,7 @@ class ReportPluginTest {
             new EchoReport()
                 .run(
                     new ReportType.Context(
-                        checkout, null, Map.of("name", "/no/such"), Map.of("tool", "ls"))));
+                        checkout, null, Map.of("name", "/no/such"), Map.of("tool", "false"))));
   }
 
   private void setUpEcho() {

@@ -255,5 +255,8 @@
     "rotateError": "Unable to rotate the secret.",
     "loadError": "Unable to load the webhooks.",
     "forbidden": "You do not have permission to manage this project's webhooks."
+  },
+  "buildReports": {
+    "exitCode": "The report program exited with code {{code}}."
   }
 }

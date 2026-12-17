@@ -169,7 +169,12 @@ public class ProjectPageResource {
 
   /** One stored report of a build; see {@link ReportType}. */
   public record PageReport(
-      String type, String name, ReportType.Format format, String content, boolean truncated) {}
+      String type,
+      String name,
+      ReportType.Format format,
+      String content,
+      boolean truncated,
+      Integer exitCode) {}
 
   /** The build's reports, in workflow order, for whoever can see the build. */
   @GET
@@ -182,7 +187,7 @@ public class ProjectPageResource {
       throw new NotFoundException();
     }
     return BuildReport.of(buildId).stream()
-        .map(r -> new PageReport(r.type, r.name, r.format, r.content, r.truncated))
+        .map(r -> new PageReport(r.type, r.name, r.format, r.content, r.truncated, r.exitCode))
         .toList();
   }
 
