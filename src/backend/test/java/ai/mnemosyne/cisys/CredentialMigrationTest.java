@@ -54,6 +54,10 @@ class CredentialMigrationTest {
             });
     byte[] oldToken = CredentialCipherTest.legacy(token, teamId);
     byte[] oldSecret = CredentialCipherTest.legacy(secret, projectId);
+    String projectSecretValue = "proj-secret-" + UUID.randomUUID();
+    byte[] oldProjectSecret =
+        CredentialCipherTest.legacyV2(
+            TestMasterKey.FILE, projectSecretValue, ProjectSecret.context(projectId, "API_KEY"));
     Long hookId =
         QuarkusTransaction.requiringNew()
             .call(() -> {
@@ -65,25 +69,78 @@ class CredentialMigrationTest {
               hook.onFinished = true;
               hook.createdAt = Instant.now();
               hook.persist();
+              ProjectSecret ps = new ProjectSecret();
+              ps.projectId = projectId;
+              ps.name = "API_KEY";
+              ps.value = oldProjectSecret;
+              ps.updatedAt = Instant.now();
+              ps.persist();
               return hook.id;
             });
 
-    assertEquals(2, migration.migrate());
+    assertEquals(3, migration.migrate());
 
     byte[] newToken =
         QuarkusTransaction.requiringNew().call(() -> Team.<Team>findById(teamId).tokenSecret);
     byte[] newSecret =
         QuarkusTransaction.requiringNew()
             .call(() -> ProjectWebhook.<ProjectWebhook>findById(hookId).encryptedSecret);
+    byte[] newProjectSecret =
+        QuarkusTransaction.requiringNew()
+            .call(() ->
+                ProjectSecret.<ProjectSecret>find(
+                        "projectId = ?1 and name = ?2", projectId, "API_KEY")
+                    .firstResult()
+                    .value);
     assertEquals(CredentialCipher.VERSION, newToken[0]);
     assertEquals(CredentialCipher.VERSION, newSecret[0]);
+    assertEquals(CredentialCipher.VERSION, newProjectSecret[0]);
     assertEquals(token, cipher.decrypt(newToken, teamId));
     assertEquals(secret, cipher.decrypt(newSecret, projectId));
+    assertEquals(
+        projectSecretValue,
+        cipher.decrypt(newProjectSecret, ProjectSecret.context(projectId, "API_KEY")));
     assertFalse(CredentialCipher.isLegacy(newToken));
+    assertFalse(cipher.needsReencryption(newToken));
+    assertFalse(cipher.needsReencryption(newProjectSecret));
 
     assertEquals(0, migration.migrate());
     assertArrayEquals(
         newToken,
         QuarkusTransaction.requiringNew().call(() -> Team.<Team>findById(teamId).tokenSecret));
+  }
+
+  @Test
+  void concurrentUpdateIsSkippedWithoutOverwriting() throws GeneralSecurityException {
+    Long teamId =
+        QuarkusTransaction.requiringNew()
+            .call(() -> {
+              Team team = new Team();
+              team.name = "cas-team-" + UUID.randomUUID();
+              team.ownerSubject = "lead-id";
+              team.createdAt = Instant.now();
+              team.tokenSecret = CredentialCipherTest.legacy("old-token", 1L);
+              team.persistAndFlush();
+              return team.id;
+            });
+    byte[] oldToken = CredentialCipherTest.legacy("old-token", teamId);
+    QuarkusTransaction.requiringNew()
+        .run(() -> Team.update("tokenSecret = ?1 where id = ?2", oldToken, teamId));
+
+    byte[] concurrentToken = cipher.encrypt("concurrent-newer-token", teamId);
+    migration.beforeUpdate(() -> {
+      migration.beforeUpdate(null);
+      QuarkusTransaction.requiringNew()
+          .run(() -> Team.update("tokenSecret = ?1 where id = ?2", concurrentToken, teamId));
+    });
+    try {
+      assertEquals(0, migration.migrate());
+    } finally {
+      migration.beforeUpdate(null);
+    }
+    byte[] stored =
+        QuarkusTransaction.requiringNew().call(() -> Team.<Team>findById(teamId).tokenSecret);
+    assertArrayEquals(concurrentToken, stored);
+    assertEquals("concurrent-newer-token", cipher.decrypt(stored, teamId));
   }
 }

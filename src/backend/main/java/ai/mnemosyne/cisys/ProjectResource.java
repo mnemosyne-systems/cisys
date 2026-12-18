@@ -56,6 +56,7 @@ public class ProjectResource {
   @Inject AuditService audit;
   @Inject TeamMemberService teamMembers;
   @Inject PullRequestPoller pullRequests;
+  @Inject VaultCredentialProvider vault;
 
   private JsonWebToken token() {
     if (identity.getPrincipal() instanceof JsonWebToken jwt) {
@@ -279,7 +280,7 @@ public class ProjectResource {
     p.repositoryUrl = url;
     p.privateRepository = input.privateRepository();
     p.ownerSubject = subject();
-    p.credentialRef = credential(input.privateRepository(), input.credentialRef());
+    p.credentialRef = credential(input.privateRepository(), input.credentialRef(), vault);
     p.teamId = teamId;
     try {
       p.persistAndFlush();
@@ -395,7 +396,8 @@ public class ProjectResource {
     // The same row lock as update, so a concurrent edit cannot be lost.
     Project p = lockEditable(id);
     String previous = p.credentialRef;
-    p.credentialRef = credential(p.privateRepository, input == null ? null : input.credentialRef());
+    p.credentialRef =
+        credential(p.privateRepository, input == null ? null : input.credentialRef(), vault);
     if (!Objects.equals(previous, p.credentialRef)) {
       audit.success(
           AuditAction.PROJECT_CREDENTIAL_UPDATE,
@@ -444,8 +446,19 @@ public class ProjectResource {
           "CISYS_GIT_ALLOWED_NETWORKS",
           "CISYS_GIT_INSECURE_TLS_HOSTS");
 
-  /** The reference must name an environment variable; the token itself is never stored. */
+  /**
+   * Validates a credential reference ({@code CISYS_GIT_*} or {@code vault:<mount>/<path>#<field>}).
+   */
   static String credential(boolean privateRepository, String reference) {
+    return credential(privateRepository, reference, null);
+  }
+
+  /**
+   * Validates a credential reference against the configured providers; the token itself is never
+   * stored on the project.
+   */
+  static String credential(
+      boolean privateRepository, String reference, VaultCredentialProvider vault) {
     if (reference == null || reference.isBlank()) {
       return null;
     }
@@ -453,6 +466,18 @@ public class ProjectResource {
       throw badRequest("Only private projects can use a credential");
     }
     String trimmed = reference.trim();
+    if (trimmed.startsWith(VaultCredentialProvider.PREFIX)) {
+      try {
+        if (vault != null) {
+          vault.validate(trimmed);
+        } else {
+          VaultCredentialProvider.validateSyntax(trimmed);
+        }
+      } catch (IllegalArgumentException e) {
+        throw badRequest(e.getMessage());
+      }
+      return trimmed;
+    }
     if (RESERVED_CREDENTIALS.contains(trimmed)) {
       throw badRequest("That environment variable configures the server, not a credential");
     }
@@ -626,7 +651,7 @@ public class ProjectResource {
       p.cache = input.cache();
     }
     if (admin) {
-      p.credentialRef = credential(input.privateRepository(), input.credentialRef());
+      p.credentialRef = credential(input.privateRepository(), input.credentialRef(), vault);
     } else if (urlChanged || !input.privateRepository()) {
       p.credentialRef = null;
     }

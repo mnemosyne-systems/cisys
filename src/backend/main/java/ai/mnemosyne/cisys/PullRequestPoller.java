@@ -79,8 +79,8 @@ public class PullRequestPoller {
     } catch (RuntimeException e) {
       if (listingFailures.add(project.id)) {
         Log.warnf(
-            "Project %d: could not list pull requests; will retry: %s", project.id, message(e));
-        Log.debugf(e, "Project %d pull request listing failure", project.id);
+            "Project %d: %s",
+            project.id, SafeExceptions.format("could not list pull requests; will retry", e));
       }
       return 0;
     }
@@ -107,9 +107,9 @@ public class PullRequestPoller {
       // A mirror read failed: leave every cursor as it was, so nothing is lost or advanced.
       if (readFailures.add(project.id)) {
         Log.warnf(
-            "Project %d: could not read pull request commits; will retry: %s",
-            project.id, message(e));
-        Log.debugf(e, "Project %d pull request mirror read failure", project.id);
+            "Project %d: %s",
+            project.id,
+            SafeExceptions.format("could not read pull request commits; will retry", e));
       }
       return 0;
     }
@@ -326,14 +326,5 @@ public class PullRequestPoller {
             p.pullRequestBaseline = null;
           }
         });
-  }
-
-  private static String message(Throwable e) {
-    Throwable root = e;
-    while (root.getCause() != null && root.getCause() != root) {
-      root = root.getCause();
-    }
-    String message = root.getMessage();
-    return message == null || message.isBlank() ? root.getClass().getSimpleName() : message;
   }
 }

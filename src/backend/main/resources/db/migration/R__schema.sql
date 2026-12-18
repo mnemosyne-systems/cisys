@@ -102,13 +102,14 @@ CREATE TABLE IF NOT EXISTS project (
     ownersubject character varying(255) NOT NULL,
     privaterepository boolean NOT NULL,
     repositoryurl character varying(2048) NOT NULL,
-    credentialref character varying(100),
+    credentialref character varying(512),
     CONSTRAINT project_pkey PRIMARY KEY (id),
     CONSTRAINT uk_project_name UNIQUE (name),
     CONSTRAINT uk_project_repositoryurl UNIQUE (repositoryurl)
 );
 
-ALTER TABLE project ADD COLUMN IF NOT EXISTS credentialref character varying(100);
+ALTER TABLE project ADD COLUMN IF NOT EXISTS credentialref character varying(512);
+ALTER TABLE project ALTER COLUMN credentialref TYPE character varying(512);
 -- Added separately so that existing databases gain the column, and declared only once.
 ALTER TABLE project ADD COLUMN IF NOT EXISTS teamid bigint;
 
@@ -160,7 +161,8 @@ CREATE TABLE IF NOT EXISTS build (
 -- Added separately so that existing databases gain the columns.
 ALTER TABLE build ADD COLUMN IF NOT EXISTS branch character varying(255);
 ALTER TABLE build ADD COLUMN IF NOT EXISTS image character varying(255);
-ALTER TABLE build ADD COLUMN IF NOT EXISTS credentialref character varying(255);
+ALTER TABLE build ADD COLUMN IF NOT EXISTS credentialref character varying(512);
+ALTER TABLE build ALTER COLUMN credentialref TYPE character varying(512);
 ALTER TABLE build ADD COLUMN IF NOT EXISTS imagedigest character varying(300);
 ALTER TABLE build ADD COLUMN IF NOT EXISTS exitcode integer;
 ALTER TABLE build ADD COLUMN IF NOT EXISTS logtruncated boolean NOT NULL DEFAULT false;

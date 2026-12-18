@@ -154,7 +154,12 @@ If you prefer not to use Compose, run PostgreSQL and Keycloak yourself and point
 | `DB_USER`           | `cisys`                                  | Database user                                        |
 | `DB_PASSWORD`       | `cisys`                                  | Database password                                    |
 | `CISYS_GIT_*`       | not set                                  | Read-only Git provider tokens referenced by an admin-only project credential or per-build reference |
-| `CISYS_MASTER_KEY_FILE` | `~/.cisys/master.key`                | Master key file for encrypted team Git tokens and webhook secrets |
+| `CISYS_MASTER_KEY_FILE` | `~/.cisys/master.key`                | Master key file for encrypted team Git tokens, webhook secrets and project build secrets |
+| `CISYS_CREDENTIAL_RETIRED_KEY_FILES` | not set                         | Comma-separated previous master key files kept during key rotation |
+| `CISYS_VAULT_ADDR`  | not set                                  | HashiCorp Vault / OpenBao base URL for `vault:` references (disabled when unset) |
+| `CISYS_VAULT_TOKEN` | not set                                  | Vault authentication token (`X-Vault-Token`)         |
+| `CISYS_VAULT_TOKEN_FILE` | not set                             | File containing the Vault authentication token       |
+| `CISYS_VAULT_ALLOWED_PREFIXES` | not set                       | Comma-separated allowed `<mount>/<path>` prefixes for `vault:` references |
 | `CISYS_GIT_ALLOWED_HOSTS` | `github.com,gitlab.com`            | HTTPS hosts that may be cloned                       |
 | `CISYS_GIT_ALLOWED_PORTS` | `443`                              | Ports that may be used; keep `443` in the list       |
 | `CISYS_GIT_ALLOWED_NETWORKS` | not set                        | Private CIDR ranges that may be fetched, for a local server |
@@ -178,9 +183,11 @@ This writes `~/.cisys/master.key` with a random 64-character key; the directory 
 
 The file holds the base64 key and a base64 random salt; the AES-256 key is derived from them with PBKDF2-HMAC-SHA256 and 600,000 iterations when the first token or secret is used, then cached. The server refuses the file if it or its directory is accessible to group or others.
 
-The application still starts without the file, but team-token writes return `503` and webhooks cannot be added or rotated; a file created later is used without a restart. Keep the file out of the repository and back it up: if it is lost or replaced, stored team tokens must be re-entered and webhook secrets rotated. There is no key-rotation support.
+The application still starts without the file, but team-token and project-secret writes return `503` and webhooks cannot be added or rotated; a file created later is used without a restart. Keep the file out of the repository and back it up: if it is lost without a backup, stored team tokens and project secrets must be re-entered and webhook secrets rotated.
 
-When upgrading from `CISYS_SECRET_KEY`, create the master key file and keep `CISYS_SECRET_KEY` set. At startup cisys re-encrypts the stored team tokens and webhook secrets with the master key; the webhook secrets stay the same, so receivers need no change. Remove `CISYS_SECRET_KEY` once the startup log no longer warns about stored credentials.
+Stored values use format version 3 (`[3][8-byte keyId][12-byte nonce][ciphertext+tag]`). To rotate the master key, generate a new key file at `CISYS_MASTER_KEY_FILE`, list the previous key file(s) in `CISYS_CREDENTIAL_RETIRED_KEY_FILES`, and restart cisys; startup migration re-encrypts team tokens, webhook secrets and project build secrets under the new active key, after which retired key files can be removed.
+
+When upgrading from `CISYS_SECRET_KEY` or version 2 ciphertexts, create or keep the master key file and keep `CISYS_SECRET_KEY` set while version 1 rows exist. At startup cisys re-encrypts the stored team tokens, webhook secrets and project build secrets with the active master key; plaintexts stay the same, so receivers need no change. Remove `CISYS_SECRET_KEY` and retired key files once the startup log no longer reports pending migrations.
 
 ### Running the built frontend on another origin
 
