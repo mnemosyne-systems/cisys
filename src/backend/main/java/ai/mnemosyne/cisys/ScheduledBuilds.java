@@ -27,11 +27,11 @@ import org.eclipse.microprofile.config.inject.ConfigProperty;
 /**
  * Queues the builds of due {@link BuildSchedule}s while {@link Settings#schedulesEnabled} is on,
  * whatever the polling settings are. A schedule fetches the project's mirror, pins the branch tip
- * and queues it with {@link Build.Trigger#SCHEDULE}. Each slot fires at most once within one tick
- * window with no catch-up after downtime. Advancing {@code lastFiredAt} and inserting the build
- * commit together under {@link BuildRunner#lockQueue()}, so concurrent ticks never double-queue. A
- * failed fetch leaves the slot un-marked for retry within the tick window; active builds, missing
- * branches, missing workflows and a full queue advance {@code lastFiredAt} and log once.
+ * and queues it with {@link Build.Trigger#SCHEDULE}. Each slot fires at most once, up to {@code
+ * cisys.schedule.max-delay} late; older slots are dropped. Advancing {@code lastFiredAt} and
+ * inserting the build commit together under {@link BuildRunner#lockQueue()}, so concurrent ticks
+ * never double-queue. A failed fetch leaves the slot un-marked for retry until then; active builds,
+ * missing branches, missing workflows and a full queue advance {@code lastFiredAt} and log once.
  */
 @ApplicationScoped
 public class ScheduledBuilds {
@@ -39,8 +39,9 @@ public class ScheduledBuilds {
   @Inject BuildRunner builds;
   @Inject ProjectCredentials credentials;
 
-  @ConfigProperty(name = "cisys.schedule.tick", defaultValue = "30s")
-  Duration tickWindow = Duration.ofSeconds(30);
+  /** How late a slot may still fire; must outlast slow ticks and brief fetch failures. */
+  @ConfigProperty(name = "cisys.schedule.max-delay", defaultValue = "1h")
+  Duration maxDelay;
 
   /** Runs between the claim and the build insert; tests throw here to simulate a crash. */
   Runnable beforeInsert = () -> {};
@@ -101,7 +102,7 @@ public class ScheduledBuilds {
     if (slot == null || next == null) {
       return false;
     }
-    if (slot.isBefore(now.minus(tickWindow))) {
+    if (slot.isBefore(now.minus(maxDelay))) {
       return false;
     }
     if (schedule.lastFiredAt != null && !schedule.lastFiredAt.isBefore(slot)) {
@@ -138,7 +139,7 @@ public class ScheduledBuilds {
       warn(schedule, "skipped: " + e.getMessage());
       tip = null;
     } catch (Exception e) {
-      warn(schedule, "could not fetch the repository; will retry");
+      warn(schedule, "could not fetch the repository; will retry until " + slot.plus(maxDelay));
       return false;
     } finally {
       lock.unlock();

@@ -150,6 +150,7 @@ If you prefer not to use Compose, run PostgreSQL and Keycloak yourself and point
 | `POLL_MAX_COMMITS` | `1000` | Safety net for commits queued per branch in one tick |
 | `POLL_MIRROR_DIR` | `~/.cisys/mirrors` | One bare mirror per project; must not be under `java.io.tmpdir` |
 | `POLL_MIRROR_MAX_MIB` | `4096` | Mirror size limit per project in MiB; `0` turns it off |
+| `SCHEDULE_MAX_DELAY` | `1h` | How late a scheduled build may still start after a failed fetch, a slow check or downtime |
 | `DB_URL`            | `jdbc:postgresql://localhost:6432/cisys` | JDBC URL                                             |
 | `DB_USER`           | `cisys`                                  | Database user                                        |
 | `DB_PASSWORD`       | `cisys`                                  | Database password                                    |

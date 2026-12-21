@@ -44,7 +44,7 @@ class ScheduledBuildsTest {
     mirrors = io.quarkus.arc.ClientProxy.unwrap(mirrors);
     schedules = io.quarkus.arc.ClientProxy.unwrap(schedules);
     schedules.beforeInsert = () -> {};
-    schedules.tickWindow = Duration.ofSeconds(30);
+    schedules.maxDelay = Duration.ofHours(1);
     schedules.warned.clear();
     clean();
     schedulesEnabled(true);
@@ -193,16 +193,28 @@ class ScheduledBuildsTest {
   }
 
   @Test
-  void missedRunsAfterDowntimeAreNotCaughtUp() throws Exception {
+  void runsOlderThanTheMaximumDelayAreDropped() throws Exception {
     Path repo = repository();
     workflow(repo);
     Long projectId = project(repo);
     Long id = schedule(projectId, "main", DUE);
 
-    assertEquals(0, schedules.run(DUE.plusSeconds(31)));
-    assertEquals(0, schedules.run(DUE.plusSeconds(3600)));
+    assertEquals(0, schedules.run(DUE.plusSeconds(3601)));
     assertEquals(0, builds(projectId).size());
     assertNull(lastFiredAt(id));
+  }
+
+  @Test
+  void aLateTickStillFiresOnce() throws Exception {
+    Path repo = repository();
+    workflow(repo);
+    Long projectId = project(repo);
+    Long id = schedule(projectId, "main", DUE);
+
+    assertEquals(1, schedules.run(DUE.plusSeconds(600)));
+    assertEquals(DUE, lastFiredAt(id));
+    assertEquals(0, schedules.run(DUE.plusSeconds(630)));
+    assertEquals(1, builds(projectId).size());
   }
 
   @Test
@@ -327,12 +339,18 @@ class ScheduledBuildsTest {
   }
 
   @Test
-  void aFailedFetchRetriesNextTick() {
-    Long projectId = project(root.resolve("missing"));
+  void aFailedFetchRetriesUntilItSucceeds() throws Exception {
+    Long projectId = project(root.resolve("repo"));
     Long id = schedule(projectId, "main", DUE);
 
     assertEquals(0, schedules.run(NOW));
+    assertEquals(0, schedules.run(NOW.plusSeconds(30)));
     assertNull(lastFiredAt(id));
+
+    workflow(repository());
+    assertEquals(1, schedules.run(NOW.plusSeconds(60)));
+    assertEquals(1, builds(projectId).size());
+    assertEquals(DUE, lastFiredAt(id));
   }
 
   @Test
