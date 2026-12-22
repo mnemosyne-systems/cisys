@@ -8,14 +8,17 @@
 
 import React, { useState } from "react";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import ProjectBuilds from "./ProjectBuilds";
+import "./i18n";
 
 afterEach(cleanup);
 
@@ -78,11 +81,11 @@ describe("ProjectBuilds tabs", () => {
     const load = projectLoad();
     render(<Harness load={load} />);
 
-    expect(await screen.findByText("No builds", FIND)).toBeTruthy();
+    expect(await screen.findByText("No builds", {}, FIND)).toBeTruthy();
     expect(commitCalls(load)).toHaveLength(0);
 
     fireEvent.mouseDown(screen.getByRole("tab", { name: "Commits" }));
-    expect(await screen.findByText("main commit", FIND)).toBeTruthy();
+    expect(await screen.findByText("main commit", {}, FIND)).toBeTruthy();
     expect(commitCalls(load)).toHaveLength(1);
     expect(screen.getByRole("tab", { name: "Commits" }).dataset.state).toBe(
       "active",
@@ -93,11 +96,11 @@ describe("ProjectBuilds tabs", () => {
     const load = projectLoad();
     render(<Harness load={load} />);
 
-    expect(await screen.findByText("No builds", FIND)).toBeTruthy();
+    expect(await screen.findByText("No builds", {}, FIND)).toBeTruthy();
     fireEvent.mouseDown(screen.getByRole("tab", { name: "Commits" }));
-    expect(await screen.findByText("main commit", FIND)).toBeTruthy();
+    expect(await screen.findByText("main commit", {}, FIND)).toBeTruthy();
     fireEvent.mouseDown(screen.getByRole("tab", { name: "Builds" }));
-    expect(await screen.findByText("No builds", FIND)).toBeTruthy();
+    expect(await screen.findByText("No builds", {}, FIND)).toBeTruthy();
     expect(screen.getByRole("tab", { name: "Builds" }).dataset.state).toBe(
       "active",
     );
@@ -107,13 +110,13 @@ describe("ProjectBuilds tabs", () => {
     const load = projectLoad();
     render(<Harness load={load} />);
 
-    expect(await screen.findByText("No builds", FIND)).toBeTruthy();
+    expect(await screen.findByText("No builds", {}, FIND)).toBeTruthy();
     fireEvent.mouseDown(screen.getByRole("tab", { name: "Commits" }));
-    expect(await screen.findByText("main commit", FIND)).toBeTruthy();
+    expect(await screen.findByText("main commit", {}, FIND)).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: "dev" }));
 
-    expect(await screen.findByText("dev commit", FIND)).toBeTruthy();
+    expect(await screen.findByText("dev commit", {}, FIND)).toBeTruthy();
     expect(screen.queryByText("main commit")).toBeNull();
     expect(screen.getByRole("tab", { name: "Commits" }).dataset.state).toBe(
       "active",
@@ -138,5 +141,243 @@ describe("ProjectBuilds tabs", () => {
     );
 
     await waitFor(() => expect(onNotFound).toHaveBeenCalledTimes(1));
+  });
+});
+
+function build(number, branch = "main") {
+  return { id: number, number, branch, status: "PASSED" };
+}
+
+describe("ProjectBuilds history", () => {
+  it("makes a refresh gap pageable after the older history was exhausted", async () => {
+    const baseLoad = projectLoad();
+    let latest = Array.from({ length: 50 }, (_, i) => build(51 - i));
+    const load = vi.fn(async (path) => {
+      const page = await baseLoad(path);
+      if (path === "/project-pages/demo?branch=main") {
+        return { ...page, builds: latest, nextBefore: latest.at(-1).number };
+      }
+      if (path === "/project-pages/demo?branch=main&before=2") {
+        return { ...page, builds: [build(1)], nextBefore: null };
+      }
+      if (path === "/project-pages/demo?branch=main&before=53") {
+        return {
+          ...page,
+          builds: Array.from({ length: 50 }, (_, i) => build(52 - i)),
+          nextBefore: 3,
+        };
+      }
+      return page;
+    });
+    render(<Harness load={load} />);
+
+    const button = { name: "Load more" };
+    const chevron = await screen.findByRole("button", button, FIND);
+    expect(chevron.getAttribute("title")).toBe("Load more");
+    fireEvent.click(chevron);
+    expect(await screen.findByRole("link", { name: "#1" }, FIND)).toBeTruthy();
+    expect(screen.queryByRole("button", button)).toBeNull();
+
+    latest = Array.from({ length: 50 }, (_, i) => build(102 - i));
+    fireEvent(document, new Event("visibilitychange"));
+    expect(
+      await screen.findByRole("link", { name: "#102" }, FIND),
+    ).toBeTruthy();
+    expect(screen.getByRole("link", { name: "#1" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", button));
+    expect(await screen.findByRole("link", { name: "#52" }, FIND)).toBeTruthy();
+    expect(screen.getAllByRole("link", { name: "#51" })).toHaveLength(1);
+    expect(screen.getByRole("link", { name: "#1" })).toBeTruthy();
+    expect(screen.queryByRole("button", button)).toBeNull();
+  });
+
+  it("keeps a refreshed build status after the build leaves the latest page", async () => {
+    const baseLoad = projectLoad();
+    let latest = [{ ...build(51), status: "RUNNING" }, build(2)];
+    const load = vi.fn(async (path) => {
+      const page = await baseLoad(path);
+      if (path === "/project-pages/demo?branch=main") {
+        return { ...page, builds: latest, nextBefore: latest.at(-1).number };
+      }
+      if (path === "/project-pages/demo?branch=main&before=2") {
+        return { ...page, builds: [build(1)], nextBefore: null };
+      }
+      return page;
+    });
+    render(<Harness load={load} />);
+    const row = () => within(screen.getByRole("row", { name: /#51\b/ }));
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Load more" }, FIND),
+    );
+    expect(await screen.findByRole("link", { name: "#1" }, FIND)).toBeTruthy();
+    expect(row().getByRole("img", { name: "Build Running" })).toBeTruthy();
+
+    latest = [build(52), build(51)];
+    fireEvent(document, new Event("visibilitychange"));
+    expect(await screen.findByRole("link", { name: "#52" }, FIND)).toBeTruthy();
+    expect(row().getByRole("img", { name: "Build Passed" })).toBeTruthy();
+
+    latest = [build(53), build(52)];
+    fireEvent(document, new Event("visibilitychange"));
+    expect(await screen.findByRole("link", { name: "#53" }, FIND)).toBeTruthy();
+    expect(row().getByRole("img", { name: "Build Passed" })).toBeTruthy();
+  });
+
+  it("opens an older pinned build after refreshing the latest page", async () => {
+    const baseLoad = projectLoad();
+    let latest = [build(51), build(50), build(2)];
+    const load = vi.fn(async (path) => {
+      const page = await baseLoad(path);
+      if (path === "/project-pages/demo?branch=main") {
+        return { ...page, builds: latest, nextBefore: latest.at(-1).number };
+      }
+      if (path === "/project-pages/demo?branch=main&before=2") {
+        return {
+          ...page,
+          builds: [{ ...build(1), pinned: true }],
+          nextBefore: null,
+        };
+      }
+      return page;
+    });
+    const onOpenBuild = vi.fn();
+    render(<Harness load={load} onOpenBuild={onOpenBuild} />);
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Load more" }, FIND),
+    );
+    expect(await screen.findByRole("link", { name: "#1" }, FIND)).toBeTruthy();
+    expect(screen.getByRole("img", { name: "Pinned" })).toBeTruthy();
+
+    latest = [build(52), build(51), build(50)];
+    fireEvent(document, new Event("visibilitychange"));
+    expect(await screen.findByRole("link", { name: "#52" }, FIND)).toBeTruthy();
+    expect(screen.getAllByRole("link", { name: "#51" })).toHaveLength(1);
+    expect(screen.getByRole("link", { name: "#2" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
+
+    fireEvent.click(screen.getByRole("link", { name: "#1" }));
+    expect(onOpenBuild).toHaveBeenCalledWith("demo", "main", 1);
+  });
+
+  it("removes retained-history rows omitted by a complete refresh and keeps the pinned link", async () => {
+    const baseLoad = projectLoad();
+    const pinned = { ...build(1), pinned: true };
+    let latest = { builds: [build(51), build(3)], nextBefore: 3 };
+    const load = vi.fn(async (path) => {
+      const page = await baseLoad(path);
+      if (path === "/project-pages/demo?branch=main")
+        return { ...page, ...latest };
+      if (path === "/project-pages/demo?branch=main&before=3")
+        return { ...page, builds: [build(2), pinned], nextBefore: null };
+      return page;
+    });
+    const onOpenBuild = vi.fn();
+    render(<Harness load={load} onOpenBuild={onOpenBuild} />);
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Load more" }, FIND),
+    );
+    await screen.findByRole("link", { name: "#1" }, FIND);
+    expect(screen.getByRole("link", { name: "#2" })).toBeTruthy();
+
+    latest = { builds: [build(52), pinned], nextBefore: null };
+    fireEvent(document, new Event("visibilitychange"));
+    await screen.findByRole("link", { name: "#52" }, FIND);
+    expect(screen.queryByRole("link", { name: "#2" })).toBeNull();
+    expect(screen.queryByRole("link", { name: "#51" })).toBeNull();
+    expect(screen.getByRole("img", { name: "Pinned" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("link", { name: "#1" }));
+    expect(onOpenBuild).toHaveBeenCalledWith("demo", "main", 1);
+
+    latest = { builds: [], nextBefore: null };
+    fireEvent(document, new Event("visibilitychange"));
+    await screen.findByText("No builds", {}, FIND);
+    expect(screen.queryByRole("link", { name: "#1" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
+  });
+
+  it.each([null, 2])(
+    "reconciles a late older page after refreshing to cursor %s",
+    async (nextBefore) => {
+      const baseLoad = projectLoad();
+      let finishOlderPage;
+      const olderPage = new Promise((resolve) => {
+        finishOlderPage = resolve;
+      });
+      let latest = { builds: [build(51), build(5)], nextBefore: 5 };
+      const load = vi.fn(async (path) => {
+        const page = await baseLoad(path);
+        if (path === "/project-pages/demo?branch=main")
+          return { ...page, ...latest };
+        if (path === "/project-pages/demo?branch=main&before=5")
+          return olderPage;
+        return page;
+      });
+      render(<Harness load={load} />);
+      fireEvent.click(
+        await screen.findByRole("button", { name: "Load more" }, FIND),
+      );
+
+      latest = {
+        builds: nextBefore ? [build(52), build(2)] : [build(52)],
+        nextBefore,
+      };
+      fireEvent(document, new Event("visibilitychange"));
+      await screen.findByRole("link", { name: "#52" }, FIND);
+      await act(async () => {
+        finishOlderPage({
+          builds: [build(4), build(2), build(1)],
+          nextBefore: null,
+        });
+      });
+      expect(screen.queryByRole("link", { name: "#4" })).toBeNull();
+      if (nextBefore) {
+        expect(screen.getByRole("link", { name: "#2" })).toBeTruthy();
+        expect(screen.getByRole("link", { name: "#1" })).toBeTruthy();
+      } else {
+        expect(screen.queryByRole("link", { name: "#1" })).toBeNull();
+      }
+      expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
+    },
+  );
+
+  it("resets the cursor and discards a late page when switching branches", async () => {
+    const baseLoad = projectLoad();
+    let finishOlderPage;
+    const olderPage = new Promise((resolve) => {
+      finishOlderPage = resolve;
+    });
+    const load = vi.fn(async (path) => {
+      const page = await baseLoad(path);
+      if (path === "/project-pages/demo?branch=main") {
+        return { ...page, builds: [build(51)], nextBefore: 51 };
+      }
+      if (path === "/project-pages/demo?branch=main&before=51") {
+        return olderPage;
+      }
+      if (path === "/project-pages/demo?branch=dev") {
+        return { ...page, builds: [build(52, "dev")], nextBefore: null };
+      }
+      return page;
+    });
+    render(<Harness load={load} />);
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Load more" }, FIND),
+    );
+    await waitFor(() =>
+      expect(load).toHaveBeenCalledWith(
+        "/project-pages/demo?branch=main&before=51",
+      ),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "dev" }));
+    expect(await screen.findByRole("link", { name: "#52" }, FIND)).toBeTruthy();
+
+    await act(async () => {
+      finishOlderPage({ builds: [build(1)], nextBefore: 1 });
+    });
+    expect(screen.queryByRole("link", { name: "#1" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
   });
 });

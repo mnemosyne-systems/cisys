@@ -277,5 +277,10 @@
     "rotateError": "Unable to rotate the secret.",
     "loadError": "Unable to load the webhooks.",
     "forbidden": "You do not have permission to manage this project's webhooks."
+  },
+  "buildHistory": {
+    "loadMore": "Load more",
+    "loading": "Loading older builds…",
+    "loadFailed": "Unable to load older builds."
   }
 }

@@ -8,14 +8,17 @@
 
 import React, { useEffect, useRef, useState } from "react";
 import {
+  ChevronDown,
   GitBranch,
   Hammer,
   LockKeyhole,
   LockKeyholeOpen,
   Pin,
 } from "lucide-react";
+import { useTranslation } from "react-i18next";
 import { Badge } from "./components/ui/badge";
 import { Card, CardContent } from "./components/ui/card";
+import { Button } from "./components/ui/button";
 import PageHeader from "./components/layout/PageHeader";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "./components/ui/tabs";
 import BuildStatus, { InconsistentMark } from "./BuildStatus";
@@ -45,8 +48,10 @@ export default function ProjectBuilds({
   tab = "builds",
   onTabChange = () => {},
 }) {
+  const { t } = useTranslation();
   // undefined while loading.
   const [page, setPage] = useState(undefined);
+  const [history, setHistory] = useState(null);
   const [error, setError] = useState("");
   const [branches, setBranches] = useState(null);
   const [branchesError, setBranchesError] = useState(false);
@@ -57,6 +62,7 @@ export default function ProjectBuilds({
   const projectId = page?.project?.id;
   // Latest page, so the polling loop can decide whether a build is still active without restarting.
   const pageRef = useRef(undefined);
+  const requestSequence = useRef(0);
   // main is the default branch; older repositories still use master. There is no "all branches" view.
   const branchNames = branches || [];
   const defaultBranch = branchNames.includes("main")
@@ -69,23 +75,32 @@ export default function ProjectBuilds({
   useEffect(() => {
     let active = true;
     let lastFetch = 0;
+    let latestApplied = 0;
     const branchQuery = activeBranch
       ? `?branch=${encodeURIComponent(activeBranch)}`
       : "";
     const fetchPage = async () => {
+      const requestId = ++requestSequence.current;
       lastFetch = Date.now();
       try {
         const data = await load(
           `/project-pages/${encodeURIComponent(name)}${branchQuery}`,
         );
-        if (active) {
-          pageRef.current = data;
-          setPage(data);
-          setBuildsBranch(activeBranch);
-          setError("");
-        }
+        if (!active || requestId < latestApplied) return;
+        latestApplied = requestId;
+        const latest = { ...data, requestId };
+        pageRef.current = latest;
+        setPage(latest);
+        setHistory((current) =>
+          current?.branch === activeBranch
+            ? addHistoryPage(current, data, requestId)
+            : current,
+        );
+        setBuildsBranch(activeBranch);
+        setError("");
       } catch (e) {
-        if (!active) return;
+        if (!active || requestId < latestApplied) return;
+        latestApplied = requestId;
         if (e.status === 404) {
           pageRef.current = null;
           setPage(null);
@@ -157,16 +172,62 @@ export default function ProjectBuilds({
     return null;
   }
 
-  const { project, builds } = page;
+  const { project } = page;
+  const builds = history
+    ? Array.from(history.rows.values(), ({ build }) => build).sort(
+        (a, b) => b.number - a.number,
+      )
+    : page.builds;
+  const nextBefore = history ? history.ranges[0].nextBefore : page.nextBefore;
   // While the branches load, or while a branch-filtered fetch is in flight, do not show the previous
   // unfiltered builds. Otherwise a build from another branch flashes on screen and then disappears.
   const buildsReady = branches !== null && buildsBranch === activeBranch;
+  const selectBranch = (branch) => {
+    setHistory((current) => (current?.branch === branch ? current : null));
+    setSelectedBranch(branch);
+  };
+  const loadOlderBuilds = async () => {
+    const requestId = ++requestSequence.current;
+    setHistory((current) => ({
+      ...(current ??
+        addHistoryPage(
+          { branch: activeBranch, rows: new Map(), ranges: [] },
+          page,
+          page.requestId,
+        )),
+      pending: requestId,
+      pendingRefreshFloor: null,
+      failed: false,
+    }));
+    const query = new URLSearchParams();
+    if (activeBranch) query.set("branch", activeBranch);
+    query.set("before", nextBefore);
+    try {
+      const data = await load(
+        `/project-pages/${encodeURIComponent(name)}?${query}`,
+      );
+      setHistory((current) =>
+        current?.pending === requestId
+          ? {
+              ...addHistoryPage(current, data, requestId, nextBefore),
+              pending: null,
+            }
+          : current,
+      );
+    } catch {
+      setHistory((current) =>
+        current?.pending === requestId
+          ? { ...current, pending: null, failed: true }
+          : current,
+      );
+    }
+  };
   const startBuild = async (branch) => {
     setStartingBranch(branch);
     try {
       await onBuild(project.id, branch);
       setError("");
-      setSelectedBranch(branch);
+      selectBranch(branch);
       setReload((n) => n + 1);
     } catch (e) {
       setError(e.message || "Unable to start the build.");
@@ -226,7 +287,7 @@ export default function ProjectBuilds({
                     type="button"
                     className="branch-option"
                     aria-current={activeBranch === branch ? "page" : undefined}
-                    onClick={() => setSelectedBranch(branch)}
+                    onClick={() => selectBranch(branch)}
                   >
                     {branch}
                   </button>
@@ -352,6 +413,31 @@ export default function ProjectBuilds({
                     </table>
                   </div>
                 )}
+                {buildsReady && nextBefore != null && (
+                  <div className="mt-3 flex justify-end">
+                    <Button
+                      type="button"
+                      size="icon-sm"
+                      variant="outline"
+                      title={t("buildHistory.loadMore")}
+                      aria-label={t(
+                        history?.pending
+                          ? "buildHistory.loading"
+                          : "buildHistory.loadMore",
+                      )}
+                      aria-busy={history?.pending != null}
+                      disabled={history?.pending != null}
+                      onClick={() => void loadOlderBuilds()}
+                    >
+                      <ChevronDown aria-hidden="true" size={16} />
+                    </Button>
+                  </div>
+                )}
+                {buildsReady && history?.failed && (
+                  <p className="error-message" role="alert">
+                    {t("buildHistory.loadFailed")}
+                  </p>
+                )}
               </CardContent>
             </Card>
           </TabsContent>
@@ -367,4 +453,78 @@ export default function ProjectBuilds({
       </div>
     </main>
   );
+}
+
+function addHistoryPage(history, page, requestId, before) {
+  const nextBefore = page.nextBefore ?? null;
+  const firstCovered = nextBefore ?? 0;
+  let pendingRefreshFloor = history.pendingRefreshFloor ?? null;
+  if (
+    before == null &&
+    history.pending != null &&
+    requestId > history.pending
+  ) {
+    pendingRefreshFloor = Math.min(
+      pendingRefreshFloor ?? firstCovered,
+      firstCovered,
+    );
+  }
+  // A newer refresh may have covered some or all of the in-flight older page.
+  if (before != null && pendingRefreshFloor === 0) return history;
+
+  const rows = new Map(history.rows);
+  const returnedIds = new Set(page.builds.map((build) => build.id));
+  for (const [id, cached] of rows) {
+    const number = cached.build.number;
+    if (
+      cached.requestId < requestId &&
+      number >= firstCovered &&
+      (before == null || number < before) &&
+      !returnedIds.has(id)
+    ) {
+      rows.delete(id);
+    }
+  }
+  for (const build of page.builds) {
+    // Newer refreshes also take precedence for builds they omitted.
+    if (
+      before != null &&
+      pendingRefreshFloor != null &&
+      build.number >= pendingRefreshFloor
+    ) {
+      continue;
+    }
+    if (!rows.has(build.id) || rows.get(build.id).requestId < requestId) {
+      rows.set(build.id, { build, requestId });
+    }
+  }
+
+  // An older page covers all numbers below its request cursor down to nextBefore.
+  // A null nextBefore means it reached the end. Keep disjoint ranges pageable.
+  const newest = before ?? page.builds[0]?.number ?? 0;
+  if (before == null && nextBefore == null) {
+    return {
+      ...history,
+      rows,
+      ranges: [{ newest, nextBefore }],
+      pendingRefreshFloor,
+    };
+  }
+  const ranges = [...history.ranges, { newest, nextBefore }].sort(
+    (a, b) => b.newest - a.newest,
+  );
+  const merged = [];
+  for (const range of ranges) {
+    const previous = merged.at(-1);
+    if (previous?.nextBefore === null) break;
+    if (previous && previous.nextBefore <= range.newest + 1) {
+      previous.nextBefore =
+        range.nextBefore == null
+          ? null
+          : Math.min(previous.nextBefore, range.nextBefore);
+    } else {
+      merged.push({ ...range });
+    }
+  }
+  return { ...history, rows, ranges: merged, pendingRefreshFloor };
 }

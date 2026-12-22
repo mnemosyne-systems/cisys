@@ -14,6 +14,7 @@ import static org.hamcrest.Matchers.hasKey;
 import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.notNullValue;
+import static org.hamcrest.Matchers.nullValue;
 import static org.hamcrest.Matchers.startsWith;
 
 import io.quarkus.narayana.jta.QuarkusTransaction;
@@ -220,6 +221,58 @@ class ProjectPageResourceTest {
   }
 
   @Test
+  void pagesThroughRetainedBranchBuildsWhenNewBuildsArrive() {
+    Seeded seeded = seed(false);
+    QuarkusTransaction.requiringNew()
+        .run(() -> {
+          Build oldest = Build.findById(seeded.buildId());
+          oldest.pinned = true;
+          for (int i = 0; i < 50; i++) {
+            Build build = new Build();
+            build.projectId = oldest.projectId;
+            build.number = Build.nextNumber(oldest.projectId);
+            build.status = Build.Status.PASSED;
+            build.branch = "main";
+            build.persist();
+          }
+        });
+    addBuild(seeded.name(), "dev");
+    String path = "/api/project-pages/" + seeded.name();
+
+    int before =
+        given()
+            .queryParam("branch", "main")
+            .get(path)
+            .then()
+            .statusCode(200)
+            .body("builds", hasSize(50), "builds[0].number", equalTo(51))
+            .body("builds[49].number", equalTo(2), "nextBefore", equalTo(2))
+            .extract()
+            .path("nextBefore");
+
+    addBuild(seeded.name(), "main");
+    given()
+        .queryParam("branch", "main")
+        .queryParam("before", before)
+        .get(path)
+        .then()
+        .statusCode(200)
+        .body("builds", hasSize(1), "builds[0].number", equalTo(1))
+        .body("builds[0].pinned", equalTo(true), "nextBefore", nullValue());
+    given()
+        .get(path + "/builds/" + seeded.buildId())
+        .then()
+        .statusCode(200)
+        .body("number", equalTo(1));
+  }
+
+  @Test
+  void rejectsNonPositiveBuildCursor() {
+    String name = project(false);
+    given().queryParam("before", 0).get("/api/project-pages/" + name).then().statusCode(400);
+  }
+
+  @Test
   void filteringByUnknownBranchReturnsNoBuilds() {
     String name = project(false);
     given()
@@ -235,6 +288,7 @@ class ProjectPageResourceTest {
     String name = project(true);
     given()
         .queryParam("branch", "main")
+        .queryParam("before", 2)
         .get("/api/project-pages/" + name.toLowerCase())
         .then()
         .statusCode(404);

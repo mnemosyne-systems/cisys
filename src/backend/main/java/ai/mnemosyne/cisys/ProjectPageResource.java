@@ -8,6 +8,7 @@
 
 package ai.mnemosyne.cisys;
 
+import io.quarkus.panache.common.Parameters;
 import io.quarkus.security.identity.SecurityIdentity;
 import jakarta.annotation.security.PermitAll;
 import jakarta.inject.Inject;
@@ -40,6 +41,8 @@ import org.eclipse.microprofile.config.inject.ConfigProperty;
 @PermitAll
 @PublicRateLimited
 public class ProjectPageResource {
+  private static final int BUILD_PAGE_SIZE = 50;
+
   @Inject ProjectAccess access;
   @Inject BuildLogs logs;
   @Inject SecurityIdentity identity;
@@ -93,21 +96,39 @@ public class ProjectPageResource {
           String dockerfile,
       boolean inconsistent) {}
 
-  /** A project and its newest builds. */
-  public record ProjectPage(ProjectInfo project, List<PageBuild> builds) {}
+  /** A project, one page of its builds, and the exclusive cursor for any older results. */
+  public record ProjectPage(ProjectInfo project, List<PageBuild> builds, Long nextBefore) {}
 
-  /** The project and its 50 newest builds, on {@code branch} when given. */
+  /** Up to 50 builds for the project, filtered by branch and exclusive build number when given. */
   @GET
-  public ProjectPage page(@PathParam("name") String name, @QueryParam("branch") String branch) {
+  public ProjectPage page(
+      @PathParam("name") String name,
+      @QueryParam("branch") String branch,
+      @QueryParam("before") Long before) {
     Project p = access.visible(name);
+    if (before != null && before <= 0) {
+      throw new BadRequestException("before must be a positive build number");
+    }
     String branchFilter = branch == null ? "" : branch.trim();
+    String filter = "projectId = :projectId";
+    Parameters parameters = Parameters.with("projectId", p.id);
+    if (!branchFilter.isEmpty()) {
+      filter += " and branch = :branch";
+      parameters.and("branch", branchFilter);
+    }
+    if (before != null) {
+      filter += " and number < :before";
+      parameters.and("before", before);
+    }
     List<Build> rows =
-        branchFilter.isEmpty()
-            ? Build.<Build>find("projectId = ?1 order by number desc", p.id).page(0, 50).list()
-            : Build.<Build>find(
-                    "projectId = ?1 and branch = ?2 order by number desc", p.id, branchFilter)
-                .page(0, 50)
-                .list();
+        Build.<Build>find(filter + " order by number desc", parameters)
+            .page(0, BUILD_PAGE_SIZE + 1)
+            .list();
+    Long nextBefore = null;
+    if (rows.size() > BUILD_PAGE_SIZE) {
+      rows = rows.subList(0, BUILD_PAGE_SIZE);
+      nextBefore = rows.getLast().number;
+    }
     // Pin/unpin authority: Project LEAD and Global ADMIN, whatever the caller may see.
     boolean canPin = access.canPin(p);
     Set<Long> inconsistent = Build.inconsistent(p.id, rows);
@@ -124,7 +145,7 @@ public class ProjectPageResource {
                     inconsistent.contains(b.id)))
             .toList();
     return new ProjectPage(
-        new ProjectInfo(p.id, p.name, p.repositoryUrl, p.privateRepository), builds);
+        new ProjectInfo(p.id, p.name, p.repositoryUrl, p.privateRepository), builds, nextBefore);
   }
 
   /**
