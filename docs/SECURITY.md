@@ -27,6 +27,7 @@ The Keycloak admin console (<http://localhost:9180/admin>) uses `admin` / `admin
 | `GET /api/projects/{id}/builds[/{id}]`    | visible projects          | visible projects     | all   |
 | `GET /api/projects/{id}/branches`         | visible projects          | visible projects     | all   |
 | `POST /api/projects/{id}/builds`          | direct-or-team project member | direct-or-team project member | yes |
+| `POST /api/projects/{id}/workflows/validate` | direct-or-team project member | direct-or-team project member | yes |
 | `POST .../builds/{id}/rerun`              | direct-or-team projects | direct-or-team projects | yes   |
 | `POST` build with a `credentialRef`       | no                        | no                   | yes   |
 | `PUT`/`DELETE .../builds/{id}/pin`        | no                        | project LEAD         | yes   |

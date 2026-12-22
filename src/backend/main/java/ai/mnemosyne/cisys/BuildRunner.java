@@ -1434,14 +1434,9 @@ public class BuildRunner {
       QuarkusTransaction.requiringNew()
           .run(() -> Build.update("workflow = ?1 where id = ?2", text, id));
       Workflow workflow = Workflow.parse(text);
-      if (workflow.hasArtifacts() && !runtime.equals("podman")) {
-        throw new IllegalArgumentException("Artifacts are not supported with docker");
-      }
+      validateWorkflowSupport(workflow);
       Map<String, String> secrets = Map.of();
       if (!workflow.secrets().isEmpty()) {
-        if (!runtime.equals("podman")) {
-          throw new IllegalArgumentException("Secrets are not supported with docker");
-        }
         if (requireLocalMirror) {
           // Code from a pull request must not read them; the variables are empty.
           log.line("==> Secrets are not passed to pull request builds");
@@ -1748,6 +1743,18 @@ public class BuildRunner {
               id, Build.Status.valueOf(status), revision, exit, digest, truncated, Instant.now()));
       if (interrupted) {
         Thread.currentThread().interrupt();
+      }
+    }
+  }
+
+  /** Checks workflow features that depend on the configured runtime. */
+  void validateWorkflowSupport(Workflow workflow) {
+    if (!runtime.equals("podman")) {
+      if (workflow.hasArtifacts()) {
+        throw new Workflow.InvalidWorkflowException("Artifacts are not supported with docker");
+      }
+      if (!workflow.secrets().isEmpty()) {
+        throw new Workflow.InvalidWorkflowException("Secrets are not supported with docker");
       }
     }
   }

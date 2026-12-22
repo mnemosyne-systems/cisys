@@ -94,6 +94,13 @@
     "notificationsSaved": "Notification preferences saved.",
     "notificationsNotConfigured": "Email delivery is not configured on this server. Your preference is saved, but no emails will be sent until an administrator configures SMTP."
   },
+  "workflowValidation": {
+    "action": "Validate workflow for {{branch}}",
+    "checking": "Checking the workflow…",
+    "valid": "The workflow is valid.",
+    "commit": "Commit checked",
+    "failed": "Unable to validate the workflow."
+  },
   "projects": {
     "title": "Projects",
     "count_one": "{{count}} project",

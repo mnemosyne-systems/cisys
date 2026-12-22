@@ -50,6 +50,13 @@ class WorkflowTest {
       """;
 
   @Test
+  void rejectsANullDocumentWithAWorkflowDiagnostic() {
+    Workflow.InvalidWorkflowException error =
+        assertThrows(Workflow.InvalidWorkflowException.class, () -> Workflow.parse("null"));
+    assertEquals("The workflow is empty", error.getMessage());
+  }
+
+  @Test
   void parsesReportsInOrder() {
     Workflow w =
         Workflow.parse(

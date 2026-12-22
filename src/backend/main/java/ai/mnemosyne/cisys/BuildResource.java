@@ -243,11 +243,7 @@ public class BuildResource {
       summary = "Start build")
   public BuildResponse start(@PathParam("projectId") Long id, RunRequest input) {
     Project p = access.buildable(id);
-    if (input == null
-        || input.branch() == null
-        || !org.eclipse.jgit.lib.Repository.isValidRefName("refs/heads/" + input.branch())
-        || input.branch().startsWith("-")
-        || input.branch().length() > 150) {
+    if (input == null || !Checkout.validBranch(input.branch())) {
       throw new BadRequestException("Invalid branch");
     }
     if (input.credentialRef() != null

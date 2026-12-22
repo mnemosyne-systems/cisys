@@ -258,16 +258,15 @@ public record Workflow(
     try {
       workflow = MAPPER.readValue(yaml, Workflow.class);
     } catch (UnrecognizedPropertyException e) {
-      throw new InvalidWorkflowException("Unknown key '" + e.getPropertyName() + "'" + location(e));
+      throw new InvalidWorkflowException("Unknown key '" + e.getPropertyName() + "'", e);
     } catch (JacksonException e) {
-      throw new InvalidWorkflowException(e.getOriginalMessage() + location(e));
+      throw new InvalidWorkflowException(e.getOriginalMessage(), e);
+    }
+    if (workflow == null) {
+      throw new InvalidWorkflowException("The workflow is empty");
     }
     workflow.validate();
     return workflow;
-  }
-
-  private static String location(JacksonException e) {
-    return e.getLocation() == null ? "" : " at line " + e.getLocation().getLineNr();
   }
 
   private void validate() {
@@ -1151,8 +1150,44 @@ public record Workflow(
 
   /** The workflow file is not valid; the message is safe to show to the user. */
   public static class InvalidWorkflowException extends IllegalArgumentException {
+    private final Integer line;
+    private final Integer column;
+
     public InvalidWorkflowException(String message) {
-      super(message);
+      this(message, null, null);
+    }
+
+    private InvalidWorkflowException(String message, JacksonException error) {
+      this(message, lineOf(error), columnOf(error));
+    }
+
+    private InvalidWorkflowException(String message, Integer line, Integer column) {
+      super(
+          message
+              + (line == null ? "" : " at line " + line)
+              + (column == null ? "" : ", column " + column));
+      this.line = line;
+      this.column = column;
+    }
+
+    private static Integer lineOf(JacksonException error) {
+      var location = error.getLocation();
+      return location == null || location.getLineNr() <= 0 ? null : location.getLineNr();
+    }
+
+    private static Integer columnOf(JacksonException error) {
+      var location = error.getLocation();
+      return location == null || location.getColumnNr() <= 0 ? null : location.getColumnNr();
+    }
+
+    /** The one-based source line, when the parser reported one. */
+    public Integer line() {
+      return line;
+    }
+
+    /** The one-based source column, when the parser reported one. */
+    public Integer column() {
+      return column;
     }
   }
 }
