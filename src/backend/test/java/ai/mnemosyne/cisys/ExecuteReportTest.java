@@ -67,6 +67,34 @@ class ExecuteReportTest {
 
   @Test
   void aProgramThatPrintsAndEndsIsKept(@TempDir Path checkout) throws Exception {
-    assertEquals("hi\n", running("echo hi").run(context(checkout)).content());
+    ReportType.Report report = running("echo hi").run(context(checkout));
+    assertEquals("hi\n", report.content());
+    assertEquals(0, report.exitCode());
+  }
+
+  @Test
+  void aProgramThatFailsWithOutputIsKept(@TempDir Path checkout) throws Exception {
+    ReportType.Report report = running("printf '## Review\\n'; exit 2").run(context(checkout));
+    assertEquals("## Review\n", report.content());
+    assertEquals(2, report.exitCode());
+  }
+
+  @Test
+  void aProgramThatFailsWithoutOutputIsAnError(@TempDir Path checkout) {
+    assertThrows(IOException.class, () -> running("exit 2").run(context(checkout)));
+  }
+
+  @Test
+  void aProgramThatFailsWithOnlyStderrIsAnError(@TempDir Path checkout) {
+    assertThrows(IOException.class, () -> running("echo no >&2; exit 3").run(context(checkout)));
+  }
+
+  @Test
+  void theOutputIsCapped(@TempDir Path checkout) throws Exception {
+    ReportType.Report report =
+        running("dd if=/dev/zero bs=1024 count=1025 2>/dev/null | tr '\\0' x")
+            .run(context(checkout));
+    assertEquals(1024 * 1024, report.content().length());
+    assertEquals(0, report.exitCode());
   }
 }

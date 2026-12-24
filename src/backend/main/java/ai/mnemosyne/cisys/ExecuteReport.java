@@ -50,7 +50,9 @@ public abstract class ExecuteReport implements ReportType {
     ProcessBuilder builder =
         new ProcessBuilder(command(context))
             .directory(context.checkout().toFile())
-            .redirectErrorStream(true);
+            // Only standard output is the report. Standard error is progress and diagnostics, such
+            // as orangu's, and must not become part of the Markdown.
+            .redirectError(ProcessBuilder.Redirect.DISCARD);
     Map<String, String> environment = builder.environment();
     environment.keySet().retainAll(INHERITED);
     Process p = builder.start();
@@ -78,9 +80,10 @@ public abstract class ExecuteReport implements ReportType {
     } catch (ExecutionException | TimeoutException e) {
       throw new IOException("could not read the output", e);
     }
-    if (p.exitValue() != 0) {
-      throw new IOException("exited with " + p.exitValue());
+    int exit = p.exitValue();
+    if (exit != 0 && out.length == 0) {
+      throw new IOException("exited with " + exit + " and printed nothing");
     }
-    return new Report(Format.TEXT, new String(out, StandardCharsets.UTF_8));
+    return new Report(Format.TEXT, new String(out, StandardCharsets.UTF_8), exit);
   }
 }

@@ -42,6 +42,9 @@ public class BuildReport extends IdentifiedEntity {
   @Column(nullable = false)
   public boolean truncated;
 
+  /** The program's exit code when the report type reports one, such as a rejected review. */
+  @Column public Integer exitCode;
+
   @Column(nullable = false)
   public Instant createdAt;
 

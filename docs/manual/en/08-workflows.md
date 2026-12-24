@@ -287,13 +287,47 @@ reports:
 ```
 
 * `list` lists the workflow's dependencies and the files of the checkout.
-* `orangu` runs `orangu -p "<prompt>"` in the checkout and keeps what it prints, such as the review of `/auto_review`. `prompt` is required. The program runs on the cisys host, not in the build container, with no input. It runs only when an admin has set up the type under **Settings** → **Reports**, and never for a pull request build.
+* `orangu` runs `orangu -c "<config>" -p "<prompt>"` in the checkout and keeps what it prints, such as the review of `/auto_review`. `prompt` is required, and so is the admin's configuration; see **Settings** → **Reports**. The program runs on the cisys host, not in the build container, with no input. It runs only when an admin has set up the type under **Settings** → **Reports**, and never for a pull request build.
 
 A report program gets only these environment variables of cisys: `PATH`, `HOME`, `USER`, `LANG`, `LC_ALL` and `TMPDIR`. The rest, such as database passwords and tokens, are left out. This only filters the environment: the program still runs as the OS user of cisys and can read whatever that user can, including the files under `HOME`.
 
 ### Settings > Reports
 
-Admins set up report types under **Settings** → **Reports**: the type (the key under `reports`), the installed Java class that runs it, and its variables, one `key=value` per line. The `orangu` class takes `path`, the path to the orangu executable; without it `orangu` is looked up on the `PATH` of cisys. The path is set here and cannot be set from a workflow. A type without a setting uses the built-in class of the same name, except a type that runs a program on the host, such as `orangu`, which is skipped.
+Admins set up report types under **Settings** → **Reports**: the type (the key under `reports`), the installed Java class that runs it, and its variables, one `key=value` per line. The `orangu` class takes `path`, the path to the orangu executable; without it `orangu` is looked up on the `PATH` of cisys, and `config`, the absolute path of its configuration file. The path is set here and cannot be set from a workflow. A type without a setting uses the built-in class of the same name, except a type that runs a program on the host, such as `orangu`, which is skipped.
+
+With no `config` variable, cisys uses the configuration of the cisys user, `~/.orangu/orangu.conf`, and the report fails with a clear message when that file does not exist. cisys always passes the configuration with `-c`, so an `orangu.conf` in the checkout is never read. The configured file must be an absolute path to a readable file outside the build checkout; cisys rejects a relative path, a missing file and any path inside the checkout, including a symbolic link that resolves inside the checkout.
+
+**Upgrade note:** installations that ran the `orangu` report without a configuration path now pass `~/.orangu/orangu.conf` explicitly. Create that file for the cisys user, or set `config` under **Settings** → **Reports**; otherwise the report fails instead of picking up a configuration from the checkout.
+
+### Orangu configuration and exit codes
+
+Keep the configuration small and owned by the admin. The safest settings for an unattended review are:
+
+```ini
+[orangu]
+server = review
+review_sanitize = off
+
+[review]
+endpoint = https://orangu.example/v1
+model = your-review-model
+```
+
+`review_sanitize = off` stops `/auto_review` from building and running the checkout's C and C++ tests during the review. With the default, `deep`, orangu builds the reviewed project and runs its tests on the cisys host; bubblewrap confines that run when it is available, but it is still execution of repository code. See the security note below.
+
+A read-only review, or a rejected change, may exit non-zero while still printing Markdown. cisys keeps that output as an advisory report and shows the exit code with it; the build's status does not change. A non-zero exit with no output is a report failure. When `orangu` exits `0` the output is an ordinary report and no exit code is shown.
+
+### Security note
+
+`orangu -c <config>` only fixes who owns the configuration. The repository is still untrusted input to the review, and these can still make orangu act during `orangu -p "/auto_review"`:
+
+* An `AGENTS.md` in the checkout is read and appended to the review prompt. Treat it as untrusted text, and do not let the review tools write outside the checkout.
+* The repository's `.orangu/` and `.agents/` directories are searched for skills and agents, and a custom agent selected with `--agent` can run commands. The cisys report does not pass `--agent`, but it also does not remove those directories.
+* The sanitizer pass (`review_sanitize = deep`, the default, or `always`) builds the checkout and runs its tests on the host. Set `review_sanitize = off` unless that execution is acceptable.
+* Configuration discovery outside the checkout is disabled by `-c`, but the cisys user's `~/.orangu/` files still apply.
+* `.git` is created by cisys and is not taken from the repository, so repository hooks and Git configuration do not run.
+
+The report program still runs as the OS user of cisys and can read whatever that user can read. Run cisys as a dedicated user with no access to secrets beyond what a build needs.
 
 | Method | Path | Result |
 | :----- | :--- | :----- |

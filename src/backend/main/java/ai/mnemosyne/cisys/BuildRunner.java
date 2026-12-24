@@ -1814,13 +1814,19 @@ public class BuildRunner {
                 r.format = report.format();
                 r.content = kept;
                 r.truncated = truncated;
+                r.exitCode = report.exitCode();
                 r.createdAt = Instant.now();
                 r.persist();
               });
           log.accept("Report " + name + " done");
         } catch (Exception ex) {
           Log.warnf(ex, "Report %s of build %d failed", name, id);
-          log.accept("Report " + name + " failed: " + ex.getClass().getSimpleName());
+          log.accept(
+              "Report "
+                  + name
+                  + " failed: "
+                  + ex.getClass().getSimpleName()
+                  + (ex.getMessage() == null ? "" : ": " + ex.getMessage()));
         }
       }
     }
