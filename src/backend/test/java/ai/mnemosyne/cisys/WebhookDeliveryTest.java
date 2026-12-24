@@ -9,6 +9,7 @@
 package ai.mnemosyne.cisys;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -316,7 +317,19 @@ class WebhookDeliveryTest {
     WebhookDelivery after = reload(d.id);
     assertEquals(WebhookDelivery.Status.PENDING, after.status);
     assertNull(after.responseStatus);
-    assertEquals("IOException: Connection refused", after.error);
+    assertEquals("Delivery failed (IOException: Connection refused)", after.error);
+
+    TestWebhookTransport.failure =
+        new IOException(
+            "POST https://user:secret@hooks.example.com/a?token=query-secret failed: timeout");
+    WebhookDelivery second = only(finish(p, "main", Build.Status.PASSED));
+    dispatcher.dispatch(Instant.now());
+    WebhookDelivery secondAfter = reload(second.id);
+    assertEquals(
+        "Delivery failed (IOException: POST https://hooks.example.com/a failed: timeout)",
+        secondAfter.error);
+    assertFalse(secondAfter.error.contains("query-secret"));
+    assertFalse(secondAfter.error.contains("user:secret"));
   }
 
   @Test

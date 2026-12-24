@@ -22,6 +22,7 @@ import java.security.GeneralSecurityException;
 import java.security.SecureRandom;
 import java.util.Arrays;
 import java.util.Base64;
+import java.util.List;
 import javax.crypto.Cipher;
 import javax.crypto.spec.GCMParameterSpec;
 import javax.crypto.spec.SecretKeySpec;
@@ -72,6 +73,25 @@ class CredentialCipherTest {
     return stored;
   }
 
+  /** A value as the v2 cipher wrote it (before key IDs were added). */
+  static byte[] legacyV2(Path masterKeyFile, String plaintext, String context)
+      throws GeneralSecurityException {
+    byte[] nonce = new byte[CredentialCipher.NONCE_BYTES];
+    new SecureRandom().nextBytes(nonce);
+    Cipher aes = Cipher.getInstance("AES/GCM/NoPadding");
+    aes.init(
+        Cipher.ENCRYPT_MODE,
+        new SecretKeySpec(MasterKey.derive(masterKeyFile), "AES"),
+        new GCMParameterSpec(CredentialCipher.TAG_BITS, nonce));
+    aes.updateAAD(context.getBytes(StandardCharsets.UTF_8));
+    byte[] encrypted = aes.doFinal(plaintext.getBytes(StandardCharsets.UTF_8));
+    byte[] stored = new byte[1 + nonce.length + encrypted.length];
+    stored[0] = CredentialCipher.V2_VERSION;
+    System.arraycopy(nonce, 0, stored, 1, nonce.length);
+    System.arraycopy(encrypted, 0, stored, 1 + nonce.length, encrypted.length);
+    return stored;
+  }
+
   @Test
   void readsAndReencryptsAValueWrittenWithTheFormerKey() throws GeneralSecurityException {
     CredentialCipher migrating =
@@ -105,11 +125,57 @@ class CredentialCipherTest {
     assertFalse(Arrays.equals(first, second), "two encryptions must not be identical");
     assertFalse(
         Arrays.equals(
-            Arrays.copyOfRange(first, 1, 1 + CredentialCipher.NONCE_BYTES),
-            Arrays.copyOfRange(second, 1, 1 + CredentialCipher.NONCE_BYTES)),
+            Arrays.copyOfRange(
+                first,
+                1 + CredentialCipher.KEY_ID_BYTES,
+                1 + CredentialCipher.KEY_ID_BYTES + CredentialCipher.NONCE_BYTES),
+            Arrays.copyOfRange(
+                second,
+                1 + CredentialCipher.KEY_ID_BYTES,
+                1 + CredentialCipher.KEY_ID_BYTES + CredentialCipher.NONCE_BYTES)),
         "every encryption must use a fresh nonce");
     assertEquals(TOKEN, cipher.decrypt(first, TEAM_ID));
     assertEquals(TOKEN, cipher.decrypt(second, TEAM_ID));
+  }
+
+  @Test
+  void decryptsV2AndRotatedV3CiphertextsWithRetiredKeys() throws Exception {
+    Path oldFile = dir.resolve("rot-old").resolve("master.key");
+    Path newFile = dir.resolve("rot-new").resolve("master.key");
+    MasterKey.create(oldFile, "old-master-key-1");
+    MasterKey.create(newFile, "new-master-key-2");
+
+    CredentialCipher oldCipher = new CredentialCipher(oldFile);
+    byte[] v3Old = oldCipher.encrypt(TOKEN, TEAM_ID);
+    byte[] v2Old = legacyV2(oldFile, TOKEN, TEAM_ID.toString());
+    byte[] v2Current = legacyV2(newFile, TOKEN, TEAM_ID.toString());
+
+    CredentialCipher rotated = new CredentialCipher(newFile, List.of(oldFile), null);
+    assertEquals(TOKEN, rotated.decrypt(v3Old, TEAM_ID));
+    assertEquals(TOKEN, rotated.decrypt(v2Old, TEAM_ID));
+    assertEquals(TOKEN, rotated.decrypt(v2Current, TEAM_ID));
+    assertTrue(rotated.needsReencryption(v3Old));
+    assertTrue(rotated.needsReencryption(v2Old));
+
+    byte[] v3New = rotated.reencrypt(v3Old, TEAM_ID);
+    assertEquals(CredentialCipher.VERSION, v3New[0]);
+    assertFalse(rotated.needsReencryption(v3New));
+    assertEquals(TOKEN, rotated.decrypt(v3New, TEAM_ID));
+    assertThrows(
+        CredentialCipher.CredentialException.class, () -> oldCipher.decrypt(v3New, TEAM_ID));
+  }
+
+  @Test
+  void unknownKeyIdFailsWithFixedMessage() {
+    byte[] stored = cipher.encrypt(TOKEN, TEAM_ID);
+    byte[] tamperedKeyId = stored.clone();
+    tamperedKeyId[1] ^= 0xFF;
+    CredentialCipher.CredentialException failure =
+        assertThrows(
+            CredentialCipher.CredentialException.class,
+            () -> cipher.decrypt(tamperedKeyId, TEAM_ID));
+    assertEquals("The stored team credential cannot be decrypted", failure.getMessage());
+    assertFalse(failure.getMessage().contains(TOKEN));
   }
 
   @Test

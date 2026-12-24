@@ -45,6 +45,7 @@ public class BuildResource {
   @Inject ProjectCredentials credentials;
   @Inject ProjectAccess access;
   @Inject AuditService audit;
+  @Inject VaultCredentialProvider vault;
 
   /** The image and the commands come from the branch's {@value Workflow#PATH}. */
   public record RunRequest(String branch, String credentialRef) {}
@@ -255,7 +256,8 @@ public class BuildResource {
         && !identity.hasRole("admin")) {
       throw new ForbiddenException();
     }
-    String credentialRef = ProjectResource.credential(p.privateRepository, input.credentialRef());
+    String credentialRef =
+        ProjectResource.credential(p.privateRepository, input.credentialRef(), vault);
     try {
       repositoryUrls.validate(RepositoryUrls.cloneUrl(p.repositoryUrl));
     } catch (IllegalArgumentException e) {

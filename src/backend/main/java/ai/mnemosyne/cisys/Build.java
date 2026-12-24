@@ -91,6 +91,7 @@ public class Build extends IdentifiedEntity {
 
   static final int MAX_DOCKERFILES = 2 * Workflow.MAX_CONTAINERFILE + 1000;
 
+  @Column(length = 512)
   public String credentialRef;
 
   @Column(length = 300)

@@ -158,6 +158,7 @@ public final class AuditDetails {
         || normalized.endsWith("password")
         || normalized.endsWith("secret")
         || normalized.endsWith("token")
-        || normalized.equals("credential");
+        || normalized.equals("credential")
+        || normalized.endsWith("credentialref");
   }
 }

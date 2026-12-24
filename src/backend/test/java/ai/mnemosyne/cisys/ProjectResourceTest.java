@@ -518,6 +518,47 @@ class ProjectResourceTest {
   @Test
   @TestSecurity(user = "admin", roles = "admin")
   @JwtSecurity(claims = {@Claim(key = "sub", value = "admin-id")})
+  void adminCanStoreLongVaultReferenceOnPrivateProject() {
+    String longVaultRef = "vault:secret/cisys/" + "team-".repeat(25) + "repo#token";
+    given()
+        .contentType("application/json")
+        .body(
+            "{\"name\":\"vault-cred\",\"repositoryUrl\":\"https://github.com/org/vault-cred.git\",\"privateRepository\":true,\"credentialRef\":\""
+                + longVaultRef
+                + "\"}")
+        .when()
+        .post("/api/projects")
+        .then()
+        .statusCode(201)
+        .body("credentialRef", equalTo(longVaultRef));
+    given()
+        .contentType("application/json")
+        .body(
+            "{\"name\":\"vault-public\",\"repositoryUrl\":\"https://github.com/org/vault-public.git\",\"privateRepository\":false,\"credentialRef\":\"vault:secret/cisys/repo#token\"}")
+        .when()
+        .post("/api/projects")
+        .then()
+        .statusCode(400)
+        .body("error", containsString("Only private projects"));
+  }
+
+  @Test
+  @TestSecurity(user = "lead", roles = "lead")
+  @JwtSecurity(claims = {@Claim(key = "sub", value = "lead-id")})
+  void leadCannotSetAVaultCredential() {
+    given()
+        .contentType("application/json")
+        .body(
+            "{\"name\":\"lead-vault\",\"repositoryUrl\":\"https://github.com/org/lead-vault.git\",\"privateRepository\":true,\"credentialRef\":\"vault:secret/cisys/repo#token\"}")
+        .when()
+        .post("/api/projects")
+        .then()
+        .statusCode(403);
+  }
+
+  @Test
+  @TestSecurity(user = "admin", roles = "admin")
+  @JwtSecurity(claims = {@Claim(key = "sub", value = "admin-id")})
   void cacheSettingIsSavedKeptByOlderClientsAndCleared() {
     String repo =
         "\"repositoryUrl\":\"https://github.com/org/cached.git\",\"privateRepository\":false";
@@ -1053,7 +1094,7 @@ class ProjectResourceTest {
           Team.<Team>findById(team).tokenSecret = cipher.encrypt("team-token", team);
         });
     String name = "visibility-" + java.util.UUID.randomUUID();
-    assertEquals("team-token", resolvedToken(id), "a private project uses its team's token");
+    assertTrue(hasResolvedToken(id, "team-token"), "a private project uses its team's token");
 
     given()
         .contentType("application/json")
@@ -1079,7 +1120,7 @@ class ProjectResourceTest {
         .put("/api/projects/" + id)
         .then()
         .statusCode(200);
-    assertEquals("team-token", resolvedToken(id), "made private again, it resolves the token");
+    assertTrue(hasResolvedToken(id, "team-token"), "made private again, it resolves the token");
   }
 
   @Test
@@ -1311,9 +1352,15 @@ class ProjectResourceTest {
     assertFalse(java.nio.file.Files.exists(dir), "the mirror is removed once the lock is free");
   }
 
-  private String resolvedToken(Long id) {
+  private SecretValue resolvedToken(Long id) {
     return QuarkusTransaction.requiringNew()
         .call(() -> credentials.token(Project.<Project>findById(id)));
+  }
+
+  private boolean hasResolvedToken(Long id, String expected) {
+    try (SecretValue secret = resolvedToken(id)) {
+      return secret != null && secret.contentEquals(expected);
+    }
   }
 
   private static Long project(String owner, boolean priv) {

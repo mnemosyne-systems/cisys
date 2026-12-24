@@ -222,7 +222,7 @@ public class BuildRunner {
               + " MiB");
     } catch (Exception e) {
       Log.warnf(e, "Artifacts of build %d could not be stored", id);
-      log.accept("==> Could not store the artifacts (" + e.getClass().getSimpleName() + ")");
+      log.accept(SafeExceptions.format("==> Could not store the artifacts", e));
     }
   }
 
@@ -1073,14 +1073,27 @@ public class BuildRunner {
         b.repositoryUrl,
         b.branch,
         () -> {
+          if (pullRequest) {
+            return null;
+          }
           Project project =
               QuarkusTransaction.requiringNew().call(() -> Project.<Project>findById(b.projectId));
           return tokenFor(b, project);
         },
         b.revision,
-        mirrorFor(b),
+        () -> mirrorFor(b),
         pullRequest,
-        b.projectId);
+        b.projectId,
+        () -> {
+          if (pullRequest) {
+            return;
+          }
+          Project project =
+              QuarkusTransaction.requiringNew().call(() -> Project.<Project>findById(b.projectId));
+          if (project != null) {
+            projectCredentials.validateBinding(project, b.credentialRef, b.repositoryUrl);
+          }
+        });
   }
 
   /**
@@ -1110,7 +1123,10 @@ public class BuildRunner {
       mirrors.fetch(p);
       return mirrors.path(p.id);
     } catch (Exception e) {
-      Log.warnf("Project %d: could not fetch the mirror; cloning from the repository: %s", p.id, e);
+      Log.warnf(
+          "Project %d: %s",
+          p.id,
+          SafeExceptions.format("could not fetch the mirror; cloning from the repository", e));
       return null;
     } finally {
       lock.unlock();
@@ -1154,7 +1170,7 @@ public class BuildRunner {
    * reference is resolved only against the same team and repository URL; rotating the token applies
    * to queued builds, but a team change fails the build before credentials are used.
    */
-  String tokenFor(Build b, Project project) {
+  SecretValue tokenFor(Build b, Project project) {
     if (b.trigger == Build.Trigger.PULL_REQUEST || project == null) {
       return null;
     }
@@ -1317,46 +1333,96 @@ public class BuildRunner {
       java.util.function.BooleanSupplier cancelled,
       boolean requireLocalMirror)
       throws Exception {
+    return prepareWorkspace(
+        workspace,
+        url,
+        branch,
+        () -> SecretValue.of(token),
+        expectedRevision,
+        localMirror,
+        maxCheckoutMib,
+        maxCheckoutFiles,
+        cancelled,
+        requireLocalMirror,
+        null);
+  }
+
+  /**
+   * Prepares a build workspace lazily resolving {@code tokenSupplier} only when cloning from the
+   * remote repository, masking any resolved secret in {@code log} before calling JGit.
+   */
+  String prepareWorkspace(
+      Path workspace,
+      String url,
+      String branch,
+      java.util.function.Supplier<SecretValue> tokenSupplier,
+      String expectedRevision,
+      Path localMirror,
+      int maxCheckoutMib,
+      int maxCheckoutFiles,
+      java.util.function.BooleanSupplier cancelled,
+      boolean requireLocalMirror,
+      BuildLogs.Writer log)
+      throws Exception {
     String cloneUrl;
     UsernamePasswordCredentialsProvider credentials = null;
     if (localMirror != null && Files.isDirectory(localMirror)) {
       cloneUrl = localMirror.toUri().toString();
-    } else {
-      if (requireLocalMirror) {
-        throw new IllegalArgumentException(
-            "The repository mirror is missing; a pull request build cannot run");
-      }
-      if (localMirror != null) {
-        Log.infof("The repository mirror is missing; fetching the commit from the repository");
-      }
-      // Checked again here because DNS can change after the project was saved.
-      cloneUrl = RepositoryUrls.cloneUrl(url);
-      repositoryUrls.validate(cloneUrl);
+      return Checkout.fetch(
+          workspace,
+          cloneUrl,
+          branch,
+          null,
+          repositoryUrls.verifyTls(url),
+          maxCheckoutMib,
+          maxCheckoutFiles,
+          expectedRevision,
+          cancelled);
+    }
+    if (requireLocalMirror) {
+      throw new IllegalArgumentException(
+          "The repository mirror is missing; a pull request build cannot run");
+    }
+    if (localMirror != null) {
+      Log.infof("The repository mirror is missing; fetching the commit from the repository");
+    }
+    // Checked again here because DNS can change after the project was saved.
+    cloneUrl = RepositoryUrls.cloneUrl(url);
+    repositoryUrls.validate(cloneUrl);
+    try (SecretValue token = tokenSupplier == null ? null : tokenSupplier.get()) {
       if (token != null) {
-        credentials = new UsernamePasswordCredentialsProvider("oauth2", token);
+        if (log != null) {
+          log.mask(token);
+        }
+        credentials = token.jgitCredentials();
+      }
+      return Checkout.fetch(
+          workspace,
+          cloneUrl,
+          branch,
+          credentials,
+          repositoryUrls.verifyTls(url),
+          maxCheckoutMib,
+          maxCheckoutFiles,
+          expectedRevision,
+          cancelled);
+    } finally {
+      if (credentials != null) {
+        credentials.clear();
       }
     }
-    return Checkout.fetch(
-        workspace,
-        cloneUrl,
-        branch,
-        credentials,
-        repositoryUrls.verifyTls(url),
-        maxCheckoutMib,
-        maxCheckoutFiles,
-        expectedRevision,
-        cancelled);
   }
 
-  private void run(
+  void run(
       Long id,
       String url,
       String branch,
-      java.util.function.Supplier<String> tokenSupplier,
+      java.util.function.Supplier<SecretValue> tokenSupplier,
       String expectedRevision,
-      Path localMirror,
+      java.util.function.Supplier<Path> mirrorSupplier,
       boolean requireLocalMirror,
-      Long projectId) {
+      Long projectId,
+      Runnable bindingCheck) {
     Path dir = null;
     String name = "cisys-build-" + id,
         prepare = name + "-prepare",
@@ -1374,8 +1440,11 @@ public class BuildRunner {
     running.put(id, handle);
     try {
       log = logs.open(id);
-      // Resolved on the build thread so a missing or undecryptable credential fails this build.
-      String token = tokenSupplier.get();
+      // Verify queued team/URL binding up front without decrypting or fetching remote secrets.
+      if (bindingCheck != null) {
+        bindingCheck.run();
+      }
+      Path localMirror = mirrorSupplier == null ? null : mirrorSupplier.get();
       int[] limits =
           QuarkusTransaction.requiringNew()
               .call(() ->
@@ -1396,13 +1465,14 @@ public class BuildRunner {
               workspace,
               url,
               branch,
-              token,
+              tokenSupplier,
               expectedRevision,
               localMirror,
               limits[0],
               limits[1],
               () -> handle.cancelled,
-              requireLocalMirror);
+              requireLocalMirror,
+              log);
       // Read when the build starts, like the limits. A pull request build reads the cache but never
       // saves it, so code from a pull request cannot change what later builds start from. Holds the
       // project's name when its cache is on, else null.
@@ -1644,7 +1714,7 @@ public class BuildRunner {
           }
         } else if (e instanceof IllegalArgumentException) {
           if (log != null) {
-            log.line("Build failed: " + e.getMessage());
+            log.line(SafeExceptions.format("Build failed", e));
           } else {
             captureError = e;
           }
@@ -1652,9 +1722,8 @@ public class BuildRunner {
           log.line(
               stopping
                   ? "Build stopped: the server is shutting down"
-                  : "Build failed during checkout or container execution ("
-                      + e.getClass().getSimpleName()
-                      + "). Check the runner configuration.");
+                  : SafeExceptions.format("Build failed during checkout or container execution", e)
+                      + ". Check the runner configuration.");
         } else {
           captureError = e;
         }

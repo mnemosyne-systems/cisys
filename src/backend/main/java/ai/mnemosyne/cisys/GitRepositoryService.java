@@ -50,7 +50,9 @@ public class GitRepositoryService {
     if (project.privateRepository && !projectCredentials.configured(project)) {
       return List.of();
     }
-    return listBranches(project.repositoryUrl, token(project));
+    try (SecretValue token = token(project)) {
+      return listBranches(project.repositoryUrl, token);
+    }
   }
 
   /** Branches of an HTTPS repository on an allowed host. */
@@ -59,7 +61,7 @@ public class GitRepositoryService {
   }
 
   /** Branches of an HTTPS repository on an allowed host, with an already resolved token. */
-  List<String> listBranches(String repositoryUrl, String token) {
+  List<String> listBranches(String repositoryUrl, SecretValue token) {
     String cloneUrl = repositoryUrl == null ? null : RepositoryUrls.cloneUrl(repositoryUrl);
     repositoryUrls.validate(cloneUrl);
     try {
@@ -78,8 +80,8 @@ public class GitRepositoryService {
   public void verifyToken(String repositoryUrl, String token) {
     String cloneUrl = repositoryUrl == null ? null : RepositoryUrls.cloneUrl(repositoryUrl);
     repositoryUrls.validate(cloneUrl);
-    try {
-      remoteBranchRefs(cloneUrl, token);
+    try (SecretValue secret = SecretValue.of(token)) {
+      remoteBranchRefs(cloneUrl, secret);
     } catch (GitAPIException | RuntimeException e) {
       throw new BranchLookupException("The token could not access the repository", e);
     }
@@ -93,9 +95,10 @@ public class GitRepositoryService {
   }
 
   /** The remote refs used for branch discovery, using the resolved token when one is set. */
-  protected Collection<String> remoteBranchRefs(String repositoryUrl, String token)
+  protected Collection<String> remoteBranchRefs(String repositoryUrl, SecretValue token)
       throws GitAPIException {
     Path dir = null;
+    UsernamePasswordCredentialsProvider creds = null;
     try {
       dir = Files.createTempDirectory("cisys-branches-");
       try (Git git = Git.init().setDirectory(dir.toFile()).call()) {
@@ -104,13 +107,17 @@ public class GitRepositoryService {
         var command =
             git.lsRemote().setRemote(repositoryUrl).setHeads(true).setTimeout(TIMEOUT_SECONDS);
         if (token != null) {
-          command.setCredentialsProvider(new UsernamePasswordCredentialsProvider("oauth2", token));
+          creds = token.jgitCredentials();
+          command.setCredentialsProvider(creds);
         }
         return command.call().stream().map(Ref::getName).toList();
       }
     } catch (IOException e) {
       throw new GitAPIException("Unable to prepare the repository", e) {};
     } finally {
+      if (creds != null) {
+        creds.clear();
+      }
       if (dir != null) {
         try {
           FileUtils.delete(dir.toFile(), FileUtils.RECURSIVE | FileUtils.RETRY);
@@ -144,10 +151,10 @@ public class GitRepositoryService {
     if (provider == null) {
       return Map.of();
     }
-    try {
+    try (SecretValue token = token(project)) {
       Map<Integer, String> heads = new TreeMap<>();
       for (Map.Entry<String, String> ref :
-          remoteRefs(cloneUrl, token(project), local || repositoryUrls.verifyTls(url)).entrySet()) {
+          remoteRefs(cloneUrl, token, local || repositoryUrls.verifyTls(url)).entrySet()) {
         Integer number = provider.number(ref.getKey());
         if (number != null) {
           heads.put(number, ref.getValue());
@@ -178,16 +185,18 @@ public class GitRepositoryService {
    * refs are listed and the caller filters them. Overridden in tests so no test reaches the
    * network.
    */
-  protected Map<String, String> remoteRefs(String repositoryUrl, String token, boolean verifyTls)
-      throws GitAPIException {
+  protected Map<String, String> remoteRefs(
+      String repositoryUrl, SecretValue token, boolean verifyTls) throws GitAPIException {
     Path dir = null;
+    UsernamePasswordCredentialsProvider creds = null;
     try {
       dir = Files.createTempDirectory("cisys-refs-");
       try (Git git = Git.init().setDirectory(dir.toFile()).call()) {
         configureTransport(git.getRepository().getConfig(), verifyTls);
         var command = git.lsRemote().setRemote(repositoryUrl).setTimeout(TIMEOUT_SECONDS);
         if (token != null) {
-          command.setCredentialsProvider(new UsernamePasswordCredentialsProvider("oauth2", token));
+          creds = token.jgitCredentials();
+          command.setCredentialsProvider(creds);
         }
         Map<String, String> refs = new TreeMap<>();
         for (Ref ref : command.call()) {
@@ -200,6 +209,9 @@ public class GitRepositoryService {
     } catch (IOException e) {
       throw new GitAPIException("Unable to prepare the repository", e) {};
     } finally {
+      if (creds != null) {
+        creds.clear();
+      }
       if (dir != null) {
         try {
           FileUtils.delete(dir.toFile(), FileUtils.RECURSIVE | FileUtils.RETRY);
@@ -211,7 +223,7 @@ public class GitRepositoryService {
   }
 
   /** The project's resolved token; overridden in tests so branch discovery never reads the env. */
-  protected String token(Project project) {
+  protected SecretValue token(Project project) {
     try {
       return projectCredentials.token(project);
     } catch (CredentialCipher.CredentialException e) {
