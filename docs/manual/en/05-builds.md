@@ -10,6 +10,8 @@ A **build** runs a branch's workflow, `.cisys/workflows/ci.yml`, by building a c
 
 Project members and admins select **Build** next to a branch on a project page. That runs the branch's workflow. A build of a private project uses the resolved team or environment credential when one exists; see **Private Git repositories** below.
 
+To check a workflow first, select a branch and choose **Validate workflow**. The result shows the commit checked and any missing-file or validation diagnostic, including the line and column when available. The check fetches the selected branch using the project's Git access. A subsequent build can use a newer commit if the branch moves.
+
 An admin can also turn on **Automatic builds** under **Settings** → **Builds**. A timer then looks for new commits on the project's watched branches and starts a build for each; see **Automatic builds** below. Automatic builds are on by default, for the whole instance, and are only for repositories you trust.
 
 Members can view build history and logs for projects they can access directly or through the project's team. Private projects and their logs are otherwise hidden with `404`. A project page lists its 50 newest builds, and a queued or running build page refreshes its status every five seconds; the log itself updates with **Refresh**. Reports a workflow asks for are tabs on the build page, see **Workflows**.

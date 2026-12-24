@@ -17,6 +17,7 @@ Yousuf Mahmoud <yusufmahmoud.dev@gmail.com>
 saviourmk <n.melo1013@gmail.com>
 Hardik Kaurani <hardikkaurani1@gmail.com>
 Sai Pranav <rajasaipranav0@gmail.com>
+Royalsumit Patel <royalsumitpatel@gmail.com>
 ```
 
 ## Contributing

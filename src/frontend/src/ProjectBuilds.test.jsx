@@ -16,6 +16,7 @@ import {
 } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import ProjectBuilds from "./ProjectBuilds";
+import "./i18n";
 
 afterEach(cleanup);
 
@@ -55,12 +56,13 @@ function projectLoad() {
   });
 }
 
-function Harness({ load, onOpenBuild = () => {} }) {
+function Harness({ load, onBuild, onOpenBuild = () => {} }) {
   const [tab, setTab] = useState("builds");
   return (
     <ProjectBuilds
       name="demo"
       load={load}
+      onBuild={onBuild}
       onOpenBuild={onOpenBuild}
       onNotFound={() => {}}
       tab={tab}
@@ -72,6 +74,45 @@ function Harness({ load, onOpenBuild = () => {} }) {
 const commitCalls = (load) =>
   load.mock.calls.filter(([path]) => path.includes("/commits?"));
 const FIND = { timeout: 5000 };
+
+describe("ProjectBuilds workflow validation", () => {
+  it("validates the selected branch and shows its commit and diagnostic without starting a build", async () => {
+    const baseLoad = projectLoad();
+    const revision = "a".repeat(40);
+    const diagnostic = "Unknown key 'jbos' at line 3, column 4";
+    const load = vi.fn(async (path, options) => {
+      if (path === "/projects/1/workflows/validate")
+        return { valid: false, revision, diagnostic };
+      return baseLoad(path, options);
+    });
+    const onBuild = vi.fn();
+    render(<Harness load={load} onBuild={onBuild} />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "dev" }, FIND));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Validate workflow for dev" }),
+    );
+    expect(await screen.findByText(diagnostic, FIND)).toBeTruthy();
+    expect(screen.getByText(revision)).toBeTruthy();
+    expect(load).toHaveBeenCalledWith("/projects/1/workflows/validate", {
+      method: "POST",
+      body: JSON.stringify({ branch: "dev" }),
+    });
+    expect(onBuild).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "main" }));
+    expect(screen.queryByText(diagnostic)).toBeNull();
+    expect(screen.queryByText(revision)).toBeNull();
+  });
+
+  it("hides validation when the caller cannot start builds", async () => {
+    render(<Harness load={projectLoad()} />);
+    expect(await screen.findByText("No builds", FIND)).toBeTruthy();
+    expect(
+      screen.queryByRole("button", { name: /Validate workflow/ }),
+    ).toBeNull();
+  });
+});
 
 describe("ProjectBuilds tabs", () => {
   it("does not fetch commits until the Commits tab is opened", async () => {

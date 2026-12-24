@@ -47,6 +47,14 @@ final class Checkout {
 
   private Checkout() {}
 
+  /** The branch names allowed by the manual build and workflow validation APIs. */
+  static boolean validBranch(String branch) {
+    return branch != null
+        && branch.length() <= 150
+        && !branch.startsWith("-")
+        && Repository.isValidRefName(Constants.R_HEADS + branch);
+  }
+
   static String fetch(
       Path dir,
       String url,

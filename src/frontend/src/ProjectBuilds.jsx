@@ -7,6 +7,7 @@
  */
 
 import React, { useEffect, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
 import {
   GitBranch,
   Hammer,
@@ -15,6 +16,7 @@ import {
   Pin,
 } from "lucide-react";
 import { Badge } from "./components/ui/badge";
+import { Button } from "./components/ui/button";
 import { Card, CardContent } from "./components/ui/card";
 import PageHeader from "./components/layout/PageHeader";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "./components/ui/tabs";
@@ -28,6 +30,66 @@ import {
   startedAt,
   triggerLabel,
 } from "./build-format";
+
+function WorkflowValidation({ projectId, branch, load }) {
+  const { t } = useTranslation();
+  const [pending, setPending] = useState(false);
+  const [result, setResult] = useState(null);
+  const [error, setError] = useState("");
+  const validate = async () => {
+    setPending(true);
+    setResult(null);
+    setError("");
+    try {
+      setResult(
+        await load(`/projects/${projectId}/workflows/validate`, {
+          method: "POST",
+          body: JSON.stringify({ branch }),
+        }),
+      );
+    } catch (e) {
+      setError(e.message || t("workflowValidation.failed"));
+    } finally {
+      setPending(false);
+    }
+  };
+
+  return (
+    <div className="mb-3">
+      <Button
+        type="button"
+        size="sm"
+        variant="outline"
+        className="h-auto min-h-9 max-w-full py-1 whitespace-normal wrap-anywhere"
+        disabled={pending}
+        onClick={() => void validate()}
+      >
+        {t("workflowValidation.action", { branch })}
+      </Button>
+      <div role="status" className="mt-1 text-sm">
+        {pending && t("workflowValidation.checking")}
+        {result && (
+          <>
+            <p className="whitespace-pre-wrap wrap-anywhere">
+              {result.valid ? t("workflowValidation.valid") : result.diagnostic}
+            </p>
+            <p>
+              {t("workflowValidation.commit")}{" "}
+              <code className="break-all" dir="ltr">
+                {result.revision}
+              </code>
+            </p>
+          </>
+        )}
+      </div>
+      {error && (
+        <p role="alert" className="error-message">
+          {error}
+        </p>
+      )}
+    </div>
+  );
+}
 
 /**
  * Builds of one project, addressed by name. `load(path)` fetches JSON from the API, with or without a token.
@@ -251,6 +313,14 @@ export default function ProjectBuilds({
           )}
         </aside>
         <Tabs value={tab} onValueChange={onTabChange} className="project-tabs">
+          {onBuild && activeBranch && (
+            <WorkflowValidation
+              key={activeBranch}
+              projectId={project.id}
+              branch={activeBranch}
+              load={load}
+            />
+          )}
           <TabsList>
             <TabsTrigger value="builds">Builds</TabsTrigger>
             <TabsTrigger value="commits">Commits</TabsTrigger>

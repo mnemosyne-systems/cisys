@@ -28,10 +28,8 @@ import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 
 /**
- * Guards the rule that every mutating JAX-RS endpoint is audited. Build comments are the only
- * deliberate exception: the audit catalog says comments and other ordinary collaboration actions
- * are not recorded. Adding a new POST, PUT, PATCH or DELETE without {@link Audited} fails here, so
- * the decision has to be made explicitly.
+ * Guards the rule that mutating JAX-RS endpoints are audited. Adding a POST, PUT, PATCH or DELETE
+ * without {@link Audited} requires an explicit allowlist entry.
  */
 class AuditCoverageTest {
   private static final Set<Class<? extends Annotation>> MUTATING =
@@ -42,7 +40,9 @@ class AuditCoverageTest {
           "ai.mnemosyne.cisys.BuildCommentResource#create",
           "ai.mnemosyne.cisys.BuildCommentResource#update",
           "ai.mnemosyne.cisys.BuildCommentResource#delete",
-          "ai.mnemosyne.cisys.NotificationPreferenceResource#update");
+          "ai.mnemosyne.cisys.NotificationPreferenceResource#update",
+          // Validation uses a POST body and makes no persistent changes.
+          "ai.mnemosyne.cisys.WorkflowValidationResource#validate");
 
   @Test
   void everyMutatingEndpointIsAuditedOrAllowlisted() throws Exception {
