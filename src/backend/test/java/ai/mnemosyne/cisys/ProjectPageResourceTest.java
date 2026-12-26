@@ -24,6 +24,7 @@ import io.quarkus.test.security.jwt.Claim;
 import io.quarkus.test.security.jwt.JwtSecurity;
 import jakarta.inject.Inject;
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
 
@@ -267,6 +268,91 @@ class ProjectPageResourceTest {
   }
 
   @Test
+  void filtersRetainedBuildsBeforePagingUsingLocalDayBoundaries() {
+    Seeded seeded = seed(false);
+    QuarkusTransaction.requiringNew()
+        .run(() -> {
+          Build oldest = Build.findById(seeded.buildId());
+          oldest.requestedAt = Instant.parse("2026-03-08T05:00:00Z");
+          oldest.status = Build.Status.QUEUED;
+          for (int number = 2; number <= 55; number++) {
+            Build build = new Build();
+            build.projectId = oldest.projectId;
+            build.number = Build.nextNumber(oldest.projectId);
+            build.branch = number == 4 ? "dev" : "main";
+            build.status = Build.Status.PASSED;
+            build.startedAt =
+                Instant.parse(
+                    number == 2 || number == 4 ? "2026-03-09T03:59:59Z" : "2026-03-09T04:00:00Z");
+            if (number == 3) {
+              // The request takes precedence over an in-range start.
+              build.requestedAt = Instant.parse("2026-03-08T04:59:59Z");
+              build.startedAt = Instant.parse("2026-03-08T05:00:00Z");
+            }
+            build.persist();
+          }
+        });
+    String path = "/api/project-pages/" + seeded.name();
+    given()
+        .queryParam("branch", "main")
+        .get(path)
+        .then()
+        .body("builds", hasSize(50), "builds[49].number", equalTo(6));
+    given()
+        .queryParam("branch", "main")
+        .queryParam("from", "2026-03-08")
+        .queryParam("to", "2026-03-08")
+        .queryParam("timeZone", "America/New_York")
+        .get(path)
+        .then()
+        .statusCode(200)
+        .body("builds.number", equalTo(java.util.List.of(2, 1)), "nextBefore", nullValue());
+    given()
+        .queryParam("branch", "main")
+        .queryParam("to", "2026-03-08")
+        .queryParam("timeZone", "America/New_York")
+        .queryParam("before", 3)
+        .get(path)
+        .then()
+        .statusCode(200)
+        .body("builds.number", equalTo(java.util.List.of(2, 1)));
+    given()
+        .queryParam("branch", "main")
+        .queryParam("from", "2026-03-09")
+        .queryParam("timeZone", "America/New_York")
+        .get(path)
+        .then()
+        .statusCode(200)
+        .body("builds[0].number", equalTo(55), "builds[49].number", equalTo(6));
+  }
+
+  @Test
+  void rejectsInvalidDateBounds() {
+    String path = "/api/project-pages/" + project(false);
+    given()
+        .queryParam("from", "2026-03-09")
+        .queryParam("to", "2026-03-08")
+        .get(path)
+        .then()
+        .statusCode(400);
+    given().queryParam("from", "2026-02-30").get(path).then().statusCode(400);
+    given().queryParam("from", "+300000-01-01").get(path).then().statusCode(400);
+    given().queryParam("to", "-9999-01-01").get(path).then().statusCode(400);
+    given()
+        .queryParam("from", "0001-01-01")
+        .queryParam("to", "9999-12-31")
+        .get(path)
+        .then()
+        .statusCode(200);
+    given()
+        .queryParam("to", "2026-03-08")
+        .queryParam("timeZone", "Invalid/Zone")
+        .get(path)
+        .then()
+        .statusCode(400);
+  }
+
+  @Test
   void rejectsNonPositiveBuildCursor() {
     String name = project(false);
     given().queryParam("before", 0).get("/api/project-pages/" + name).then().statusCode(400);
@@ -289,6 +375,7 @@ class ProjectPageResourceTest {
     given()
         .queryParam("branch", "main")
         .queryParam("before", 2)
+        .queryParam("from", "2026-03-08")
         .get("/api/project-pages/" + name.toLowerCase())
         .then()
         .statusCode(404);

@@ -279,6 +279,11 @@
     "forbidden": "You do not have permission to manage this project's webhooks."
   },
   "buildHistory": {
+    "from": "From",
+    "to": "To",
+    "clear": "Clear date filter",
+    "invalidRange": "From must be on or before To.",
+    "noMatches": "No builds match this date range.",
     "loadMore": "Load more",
     "loading": "Loading older builds…",
     "loadFailed": "Unable to load older builds."

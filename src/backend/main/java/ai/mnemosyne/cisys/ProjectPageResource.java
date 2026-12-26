@@ -25,7 +25,11 @@ import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.core.StreamingOutput;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.time.DateTimeException;
 import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Set;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
@@ -99,12 +103,15 @@ public class ProjectPageResource {
   /** A project, one page of its builds, and the exclusive cursor for any older results. */
   public record ProjectPage(ProjectInfo project, List<PageBuild> builds, Long nextBefore) {}
 
-  /** Up to 50 builds for the project, filtered by branch and exclusive build number when given. */
+  /** Up to 50 matching builds, ordered newest build number first. */
   @GET
   public ProjectPage page(
       @PathParam("name") String name,
       @QueryParam("branch") String branch,
-      @QueryParam("before") Long before) {
+      @QueryParam("before") Long before,
+      @QueryParam("from") String from,
+      @QueryParam("to") String to,
+      @QueryParam("timeZone") String timeZone) {
     Project p = access.visible(name);
     if (before != null && before <= 0) {
       throw new BadRequestException("before must be a positive build number");
@@ -119,6 +126,15 @@ public class ProjectPageResource {
     if (before != null) {
       filter += " and number < :before";
       parameters.and("before", before);
+    }
+    DateRange range = dateRange(from, to, timeZone);
+    if (range.start() != null) {
+      filter += " and coalesce(requestedAt, startedAt) >= :from";
+      parameters.and("from", range.start());
+    }
+    if (range.end() != null) {
+      filter += " and coalesce(requestedAt, startedAt) < :until";
+      parameters.and("until", range.end());
     }
     List<Build> rows =
         Build.<Build>find(filter + " order by number desc", parameters)
@@ -146,6 +162,38 @@ public class ProjectPageResource {
             .toList();
     return new ProjectPage(
         new ProjectInfo(p.id, p.name, p.repositoryUrl, p.privateRepository), builds, nextBefore);
+  }
+
+  private record DateRange(Instant start, Instant end) {}
+
+  private static DateRange dateRange(String from, String to, String timeZone) {
+    if (from == null && to == null) {
+      return new DateRange(null, null);
+    }
+    try {
+      LocalDate first = historyDate(from, "from");
+      LocalDate last = historyDate(to, "to");
+      if (first != null && last != null && first.isAfter(last)) {
+        throw new BadRequestException("from must be on or before to");
+      }
+      ZoneId zone = timeZone == null ? ZoneOffset.UTC : ZoneId.of(timeZone);
+      return new DateRange(
+          first == null ? null : first.atStartOfDay(zone).toInstant(),
+          last == null ? null : last.plusDays(1).atStartOfDay(zone).toInstant());
+    } catch (DateTimeException ex) {
+      throw new BadRequestException("Invalid build history date or time zone", ex);
+    }
+  }
+
+  private static LocalDate historyDate(String value, String name) {
+    if (value == null) {
+      return null;
+    }
+    LocalDate date = LocalDate.parse(value);
+    if (date.getYear() < 1 || date.getYear() > 9999) {
+      throw new BadRequestException(name + " must be between the years 1 and 9999");
+    }
+    return date;
   }
 
   /**

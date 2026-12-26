@@ -149,6 +149,62 @@ function build(number, branch = "main") {
 }
 
 describe("ProjectBuilds history", () => {
+  it("applies dates to refresh and older requests and resets the cursor on changes", async () => {
+    const baseLoad = projectLoad();
+    const load = vi.fn(async (path) => {
+      const data = await baseLoad(path);
+      if (!data.project) return data;
+      const params = new URL(path, "http://localhost").searchParams;
+      if (!params.has("from")) return { ...data, builds: [build(90)] };
+      const branch = params.get("branch");
+      if (params.get("to")) return data;
+      if (branch === "dev") return { ...data, builds: [build(10, "dev")] };
+      return params.has("before")
+        ? { ...data, builds: [build(2)], nextBefore: null }
+        : { ...data, builds: [build(3)], nextBefore: 3 };
+    });
+    render(<Harness load={load} />);
+    await screen.findByRole("link", { name: "#90" }, FIND);
+    const from = screen.getByLabelText("From");
+    const to = screen.getByLabelText("To");
+    fireEvent.change(from, { target: { value: "2026-03-08" } });
+    await screen.findByRole("link", { name: "#3" }, FIND);
+    const calls = () =>
+      load.mock.calls
+        .map(([path]) => new URL(path, "http://localhost").searchParams)
+        .filter((params) => params.get("from") === "2026-03-08");
+    expect(calls()[0].get("timeZone")).toBe(
+      Intl.DateTimeFormat().resolvedOptions().timeZone,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Load more" }));
+    await screen.findByRole("link", { name: "#2" }, FIND);
+    expect(calls().at(-1).get("before")).toBe("3");
+    const count = calls().length;
+    fireEvent(document, new Event("visibilitychange"));
+    await waitFor(() => expect(calls()).toHaveLength(count + 1));
+    expect(calls().at(-1).has("before")).toBe(false);
+    expect(screen.getByRole("link", { name: "#2" })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "dev" }));
+    await screen.findByRole("link", { name: "#10" }, FIND);
+    expect(screen.queryByRole("link", { name: "#2" })).toBeNull();
+    expect(calls().at(-1).get("branch")).toBe("dev");
+    expect(calls().at(-1).has("before")).toBe(false);
+
+    fireEvent.change(to, { target: { value: "2026-03-07" } });
+    expect(screen.getByRole("alert").textContent).toBe(
+      "From must be on or before To.",
+    );
+    expect(calls().at(-1).has("to")).toBe(false);
+    fireEvent.change(to, { target: { value: "2026-03-08" } });
+    await screen.findByText("No builds match this date range.", {}, FIND);
+    expect(calls().at(-1).get("to")).toBe("2026-03-08");
+    fireEvent.click(screen.getByRole("button", { name: "Clear date filter" }));
+    await screen.findByRole("link", { name: "#90" }, FIND);
+    expect(from.value).toBe("");
+    expect(to.value).toBe("");
+  });
+
   it("makes a refresh gap pageable after the older history was exhausted", async () => {
     const baseLoad = projectLoad();
     let latest = Array.from({ length: 50 }, (_, i) => build(51 - i));

@@ -56,7 +56,8 @@ export default function ProjectBuilds({
   const [branches, setBranches] = useState(null);
   const [branchesError, setBranchesError] = useState(false);
   const [selectedBranch, setSelectedBranch] = useState(initialBranch);
-  const [buildsBranch, setBuildsBranch] = useState("");
+  const [loadedQuery, setLoadedQuery] = useState(null);
+  const [dates, setDates] = useState({ from: "", to: "" });
   const [startingBranch, setStartingBranch] = useState(null);
   const [reload, setReload] = useState(0);
   const projectId = page?.project?.id;
@@ -71,32 +72,40 @@ export default function ProjectBuilds({
       ? "master"
       : branchNames[0] || "";
   const activeBranch = selectedBranch || defaultBranch;
+  const { from, to } = dates;
+  const hasDateFilter = Boolean(from || to);
+  const invalidRange = Boolean(from && to && from > to);
+  const query = new URLSearchParams();
+  if (activeBranch) query.set("branch", activeBranch);
+  if (from) query.set("from", from);
+  if (to) query.set("to", to);
+  if (hasDateFilter)
+    query.set("timeZone", Intl.DateTimeFormat().resolvedOptions().timeZone);
+  const historyQuery = query.toString();
+  const historyPath = `/project-pages/${encodeURIComponent(name)}`;
 
   useEffect(() => {
+    if (invalidRange) return;
     let active = true;
     let lastFetch = 0;
     let latestApplied = 0;
-    const branchQuery = activeBranch
-      ? `?branch=${encodeURIComponent(activeBranch)}`
-      : "";
+    const suffix = historyQuery ? `?${historyQuery}` : "";
     const fetchPage = async () => {
       const requestId = ++requestSequence.current;
       lastFetch = Date.now();
       try {
-        const data = await load(
-          `/project-pages/${encodeURIComponent(name)}${branchQuery}`,
-        );
+        const data = await load(historyPath + suffix);
         if (!active || requestId < latestApplied) return;
         latestApplied = requestId;
         const latest = { ...data, requestId };
         pageRef.current = latest;
         setPage(latest);
         setHistory((current) =>
-          current?.branch === activeBranch
+          current?.query === historyQuery
             ? addHistoryPage(current, data, requestId)
             : current,
         );
-        setBuildsBranch(activeBranch);
+        setLoadedQuery(historyQuery);
         setError("");
       } catch (e) {
         if (!active || requestId < latestApplied) return;
@@ -127,7 +136,7 @@ export default function ProjectBuilds({
       clearInterval(timer);
       document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, [name, load, activeBranch, reload, onNotFound]);
+  }, [historyPath, historyQuery, invalidRange, load, reload, onNotFound]);
 
   // Branches are loaded once per project, not on every build refresh. Public projects read the
   // repository; private projects list the branches that already have builds.
@@ -181,17 +190,25 @@ export default function ProjectBuilds({
   const nextBefore = history ? history.ranges[0].nextBefore : page.nextBefore;
   // While the branches load, or while a branch-filtered fetch is in flight, do not show the previous
   // unfiltered builds. Otherwise a build from another branch flashes on screen and then disappears.
-  const buildsReady = branches !== null && buildsBranch === activeBranch;
+  const buildsReady = branches !== null && loadedQuery === historyQuery;
   const selectBranch = (branch) => {
-    setHistory((current) => (current?.branch === branch ? current : null));
+    if (branch !== activeBranch) {
+      setHistory(null);
+      setLoadedQuery(null);
+    }
     setSelectedBranch(branch);
+  };
+  const changeDates = (next) => {
+    setHistory(null);
+    setLoadedQuery(null);
+    setDates(next);
   };
   const loadOlderBuilds = async () => {
     const requestId = ++requestSequence.current;
     setHistory((current) => ({
       ...(current ??
         addHistoryPage(
-          { branch: activeBranch, rows: new Map(), ranges: [] },
+          { query: historyQuery, rows: new Map(), ranges: [] },
           page,
           page.requestId,
         )),
@@ -199,13 +216,10 @@ export default function ProjectBuilds({
       pendingRefreshFloor: null,
       failed: false,
     }));
-    const query = new URLSearchParams();
-    if (activeBranch) query.set("branch", activeBranch);
-    query.set("before", nextBefore);
+    const olderQuery = new URLSearchParams(historyQuery);
+    olderQuery.set("before", nextBefore);
     try {
-      const data = await load(
-        `/project-pages/${encodeURIComponent(name)}?${query}`,
-      );
+      const data = await load(`${historyPath}?${olderQuery}`);
       setHistory((current) =>
         current?.pending === requestId
           ? {
@@ -319,12 +333,55 @@ export default function ProjectBuilds({
           <TabsContent value="builds">
             <Card className="project-card builds-panel">
               <CardContent>
-                {!buildsReady ? (
+                {activeBranch && (
+                  <div className="mb-4 flex flex-wrap items-end gap-3">
+                    <label className="flex flex-col gap-1">
+                      {t("buildHistory.from")}
+                      <input
+                        className="rounded-md border bg-background px-2 py-1"
+                        type="date"
+                        value={from}
+                        aria-invalid={invalidRange}
+                        onChange={(event) =>
+                          changeDates({ from: event.target.value, to })
+                        }
+                      />
+                    </label>
+                    <label className="flex flex-col gap-1">
+                      {t("buildHistory.to")}
+                      <input
+                        className="rounded-md border bg-background px-2 py-1"
+                        type="date"
+                        value={to}
+                        aria-invalid={invalidRange}
+                        onChange={(event) =>
+                          changeDates({ from, to: event.target.value })
+                        }
+                      />
+                    </label>
+                    {hasDateFilter && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        onClick={() => changeDates({ from: "", to: "" })}
+                      >
+                        {t("buildHistory.clear")}
+                      </Button>
+                    )}
+                  </div>
+                )}
+                {invalidRange ? (
+                  <p className="error-message" role="alert">
+                    {t("buildHistory.invalidRange")}
+                  </p>
+                ) : !buildsReady ? (
                   <p className="loading-state" role="status">
                     Loading builds…
                   </p>
                 ) : builds.length === 0 ? (
-                  <p>No builds</p>
+                  <p>
+                    {hasDateFilter ? t("buildHistory.noMatches") : "No builds"}
+                  </p>
                 ) : (
                   <div className="builds-table-wrap">
                     <table className="builds-table">
