@@ -103,6 +103,19 @@ public class ScheduledBuilds {
       return false;
     }
     if (slot.isBefore(now.minus(maxDelay))) {
+      if (!schedule.nextRunAt.isAfter(now)) {
+        // For #229, refresh the advertised slot if the schedule still matches the values read.
+        QuarkusTransaction.requiringNew()
+            .run(() ->
+                BuildSchedule.update(
+                    "nextRunAt = ?1 where id = ?2 and enabled = true and nextRunAt = ?3"
+                        + " and cron = ?4 and timeZone = ?5",
+                    next,
+                    schedule.id,
+                    schedule.nextRunAt,
+                    schedule.cron,
+                    schedule.timeZone));
+      }
       return false;
     }
     if (schedule.lastFiredAt != null && !schedule.lastFiredAt.isBefore(slot)) {

@@ -8,12 +8,18 @@
 
 package ai.mnemosyne.cisys;
 
+import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.nullValue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 
 import io.quarkus.narayana.jta.QuarkusTransaction;
 import io.quarkus.test.junit.QuarkusTest;
+import io.quarkus.test.security.TestSecurity;
+import io.quarkus.test.security.jwt.Claim;
+import io.quarkus.test.security.jwt.JwtSecurity;
 import jakarta.inject.Inject;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -193,15 +199,30 @@ class ScheduledBuildsTest {
   }
 
   @Test
+  @TestSecurity(user = "admin", roles = "admin")
+  @JwtSecurity(claims = @Claim(key = "sub", value = "admin-id"))
   void runsOlderThanTheMaximumDelayAreDropped() throws Exception {
     Path repo = repository();
     workflow(repo);
     Long projectId = project(repo);
     Long id = schedule(projectId, "main", DUE);
+    Instant next = DUE.plus(Duration.ofDays(1));
+    Instant afterDeadline = DUE.plus(schedules.maxDelay).plusSeconds(1);
 
-    assertEquals(0, schedules.run(DUE.plusSeconds(3601)));
+    assertEquals(0, schedules.run(afterDeadline));
+    assertEquals(next, nextRunAt(id));
+    assertEquals(0, schedules.run(afterDeadline.plusSeconds(30)));
     assertEquals(0, builds(projectId).size());
     assertNull(lastFiredAt(id));
+    given()
+        .get("/api/projects/" + projectId + "/schedules")
+        .then()
+        .statusCode(200)
+        .body("schedules[0].nextRunAt", equalTo(next.toString()))
+        .body("schedules[0].lastFiredAt", nullValue());
+
+    assertEquals(1, schedules.run(next));
+    assertEquals(next, lastFiredAt(id));
   }
 
   @Test
