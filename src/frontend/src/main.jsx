@@ -52,6 +52,7 @@ import SettingsPanel from "./SettingsPanel";
 import UsersPage from "./UsersPage";
 import AuditPanel from "./AuditPanel";
 import QueuePanel from "./QueuePanel";
+import BuildersPanel from "./BuildersPanel";
 import BuildStatistics from "./BuildStatistics";
 import PublicHome from "./PublicHome";
 import ProjectBuilds from "./ProjectBuilds";
@@ -449,7 +450,8 @@ function AppPage() {
       ((page === "images" ||
         page === "settings" ||
         page === "audit" ||
-        page === "queue") &&
+        page === "queue" ||
+        page === "builders") &&
         !admin) ||
       (page === "reports" && !lead) ||
       (page === "users" && !canViewTeams)
@@ -774,6 +776,8 @@ function AppPage() {
         <AuditPanel api={api} />
       ) : page === "queue" && user.roles.includes("admin") ? (
         <QueuePanel api={api} onOpenBuild={openBuild} />
+      ) : page === "builders" && user.roles.includes("admin") ? (
+        <BuildersPanel api={api} />
       ) : (
         <main id="projects" className="page-container">
           <PageHeader

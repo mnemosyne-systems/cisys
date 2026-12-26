@@ -10,6 +10,8 @@ package ai.mnemosyne.cisys;
 
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
+import jakarta.persistence.EnumType;
+import jakarta.persistence.Enumerated;
 
 /** A Git repository that cisys builds. */
 @Entity
@@ -43,4 +45,9 @@ public class Project extends IdentifiedEntity {
   /** Keeps {@code $HOME/.cisys/<name>} between builds; see {@link ProjectCache}. */
   @Column(nullable = false)
   public boolean cache;
+
+  /** Where this project's new builds run: on the server itself or on a remote builder. */
+  @Enumerated(EnumType.STRING)
+  @Column(nullable = false, length = 10)
+  public Build.Location buildLocation = Build.Location.LOCAL;
 }

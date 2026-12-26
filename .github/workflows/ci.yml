@@ -91,4 +91,4 @@ jobs:
       - name: Run a real build
         env:
           CISYS_RUNNER_SMOKE: "true"
-        run: mvn -B -Dtest=RunnerSmokeTest test
+        run: mvn -B -Dtest=RunnerSmokeTest,RemoteAgentEndToEndTest test

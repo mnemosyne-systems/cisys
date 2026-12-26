@@ -13,6 +13,13 @@ import { Button } from "./components/ui/button";
 import { Input } from "./components/ui/input";
 import { Label } from "./components/ui/label";
 import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "./components/ui/select";
+import {
   Card,
   CardAction,
   CardContent,
@@ -59,6 +66,9 @@ export default function ProjectSettings({
   const [priv, setPriv] = useState(project.privateRepository);
   const [credential, setCredential] = useState(project.credentialRef || "");
   const [cache, setCache] = useState(!!project.cache);
+  const [buildLocation, setBuildLocation] = useState(
+    project.buildLocation || "LOCAL",
+  );
   const [teamId, setTeamId] = useState(
     project.teamId == null ? "" : String(project.teamId),
   );
@@ -69,6 +79,7 @@ export default function ProjectSettings({
     privateRepository: project.privateRepository,
     credential: (project.credentialRef || "").trim(),
     cache: !!project.cache,
+    buildLocation: project.buildLocation || "LOCAL",
     teamId: project.teamId == null ? "" : String(project.teamId),
   });
   const [originalMembers, setOriginalMembers] = useState(null); // null while loading / before Team is opened
@@ -269,7 +280,8 @@ export default function ProjectSettings({
     url !== repoSnapshot.url ||
     priv !== repoSnapshot.privateRepository ||
     (isAdmin && credential.trim() !== repoSnapshot.credential) ||
-    cache !== repoSnapshot.cache;
+    cache !== repoSnapshot.cache ||
+    buildLocation !== repoSnapshot.buildLocation;
   const teamDirty = teamId !== repoSnapshot.teamId;
   const memberPlan =
     originalMembers && draftMembers
@@ -357,6 +369,7 @@ export default function ProjectSettings({
       repositoryUrl: url,
       privateRepository: priv,
       cache,
+      buildLocation,
     };
     // A lead's save leaves the credential untouched.
     if (isAdmin)
@@ -416,6 +429,7 @@ export default function ProjectSettings({
       privateRepository: saved.privateRepository,
       credential: (saved.credentialRef || "").trim(),
       cache: !!saved.cache,
+      buildLocation: saved.buildLocation || "LOCAL",
       teamId: saved.teamId == null ? "" : String(saved.teamId),
     });
     setName(saved.name);
@@ -423,6 +437,7 @@ export default function ProjectSettings({
     setPriv(saved.privateRepository);
     setCredential(saved.credentialRef || "");
     setCache(!!saved.cache);
+    setBuildLocation(saved.buildLocation || "LOCAL");
     if (syncTeam) {
       setTeamId(saved.teamId == null ? "" : String(saved.teamId));
     }
@@ -683,6 +698,7 @@ export default function ProjectSettings({
       setPriv(repoSnapshot.privateRepository);
       setCredential(repoSnapshot.credential);
       setCache(repoSnapshot.cache);
+      setBuildLocation(repoSnapshot.buildLocation);
       setTeamId(repoSnapshot.teamId);
       setError("");
       return;
@@ -896,6 +912,34 @@ export default function ProjectSettings({
                     />
                   </div>
                 )}
+                <div className="form-field">
+                  <Label htmlFor="settings-build-location">
+                    Build location
+                  </Label>
+                  <Select
+                    value={buildLocation}
+                    onValueChange={(value) => {
+                      setSuccess("");
+                      setBuildLocation(value);
+                    }}
+                  >
+                    <SelectTrigger
+                      id="settings-build-location"
+                      aria-label="Build location"
+                    >
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="LOCAL">Local</SelectItem>
+                      <SelectItem value="REMOTE">Remote</SelectItem>
+                    </SelectContent>
+                  </Select>
+                  <p className="build-meta">
+                    Remote builds wait for an enrolled builder. Pull request
+                    builds always run locally, and existing builds keep the
+                    location they started with.
+                  </p>
+                </div>
                 <div className="form-field">
                   <Label htmlFor="settings-cache" className="whitespace-nowrap">
                     Cache

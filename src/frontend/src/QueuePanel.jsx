@@ -12,7 +12,7 @@ import { Button } from "./components/ui/button";
 import { Badge } from "./components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "./components/ui/card";
 import PageHeader from "./components/layout/PageHeader";
-import { buildPath } from "./build-format";
+import { buildPath, locationLabel } from "./build-format";
 
 const REFRESH_MS = 5000;
 
@@ -102,6 +102,14 @@ export default function QueuePanel({ api, onOpenBuild }) {
   function row(entry) {
     const isQueued = entry.status === "QUEUED";
     const requester = entry.triggerActor || entry.requestedBy;
+    const remote = entry.location === "REMOTE";
+    const place = remote
+      ? entry.builderDisplayName
+        ? `remote · ${entry.builderDisplayName}`
+        : isQueued
+          ? "remote · waiting for a builder"
+          : "remote"
+      : locationLabel(entry.location).toLowerCase();
     return (
       <div className="user-row" key={entry.id}>
         <div className="project-name">
@@ -127,6 +135,7 @@ export default function QueuePanel({ api, onOpenBuild }) {
         <p className="project-url">
           {[
             entry.branch,
+            place,
             requester ? `${entry.trigger} by ${requester}` : entry.trigger,
             isQueued
               ? `waiting ${elapsed(entry.requestedAt, now)}`

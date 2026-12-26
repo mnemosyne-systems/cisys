@@ -76,6 +76,13 @@ public class ProjectPageResource {
       Instant finishedAt,
       String imageDigest,
       Integer exitCode,
+      Build.Location location,
+      @com.fasterxml.jackson.annotation.JsonInclude(
+              com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+          String builderDisplayName,
+      @com.fasterxml.jackson.annotation.JsonInclude(
+              com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+          String failureReason,
       boolean logTruncated,
       boolean pinned,
       boolean canPin,
@@ -279,7 +286,7 @@ public class ProjectPageResource {
    * The workflow file and the generated Dockerfile are sent for a single build only, as they can be
    * large.
    */
-  private static PageBuild pageBuild(
+  private PageBuild pageBuild(
       Build b,
       boolean canPin,
       boolean canCancel,
@@ -301,6 +308,9 @@ public class ProjectPageResource {
         b.finishedAt,
         b.imageDigest,
         b.exitCode,
+        b.location,
+        identity.isAnonymous() ? null : b.builderDisplayName,
+        identity.isAnonymous() ? FailureReasons.publicReason(b.failureReason) : b.failureReason,
         b.logTruncated,
         b.pinned,
         canPin,

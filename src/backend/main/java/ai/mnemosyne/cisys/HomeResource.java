@@ -48,6 +48,7 @@ public class HomeResource {
       long builds,
       long auditEvents,
       long articles,
+      long builders,
       String instanceName) {}
 
   /** The admins' home page: one figure for each administration area. */
@@ -74,6 +75,7 @@ public class HomeResource {
         Build.count(),
         AuditEvent.count(),
         Article.count(),
+        Builder.count(),
         branding == null ? new Branding().name : branding.name);
   }
 

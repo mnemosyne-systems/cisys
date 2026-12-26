@@ -117,6 +117,7 @@ environment:
 * Every occurrence of a value, and of each of its lines, is stored as `***` in the build log. Values must be at least 4 characters, and lines of a multi-line value shorter than 4 characters are not masked. Reports and artifacts are not masked.
 * A build fails when the project has no secret of that name.
 * Pull request builds do not get secrets: the variable is empty.
+* Remote builds do not receive secrets: a remote workflow that declares a secret fails rather than running with an empty value.
 * A project has at most 100 secrets; a name is at most 100 characters and a value 4 to 32,768 characters.
 * Docker builds cannot use secrets.
 * When a LEAD changes the repository URL, the project's secrets are deleted.
@@ -275,7 +276,7 @@ Never put secrets in a workflow file, because each build stores the file and sho
 
 ## Build reports
 
-A workflow can ask for reports, which run after the jobs against the build's checkout. A report never changes the build's status: a report that fails or times out is noted in the build log and the build keeps its result. Each report is a tab on the build page, labelled with its `name`, which must be unique in the workflow. Reports run for passed, failed and timed-out builds, but not for cancelled ones, and they read the backend's checkout, so files the steps wrote are not visible to them. A report that runs a program, such as `orangu`, is stopped after 10 minutes, only its first 1 MiB of output is kept, and a non-zero exit fails the report. A stored report is cut at 16 MiB, and its tab says so. A workflow has at most 20 reports; a type is a lowercase name of at most 50 characters (`[a-z][a-z0-9-]*`), and option values are text of at most 4000 characters. A type that is not set up is skipped, with `Report … skipped` in the build log.
+A workflow can ask for reports, which run after the jobs against the build's checkout. A report never changes the build's status: a report that fails or times out is noted in the build log and the build keeps its result. Each report is a tab on the build page, labelled with its `name`, which must be unique in the workflow. Reports run for passed, failed and timed-out builds, but not for cancelled ones, and they read the backend's checkout, so files the steps wrote are not visible to them. A report that runs a program, such as `orangu`, is stopped after 10 minutes, only its first 1 MiB of output is kept, and a non-zero exit fails the report. A stored report is cut at 16 MiB, and its tab says so. A workflow has at most 20 reports; a type is a lowercase name of at most 50 characters (`[a-z][a-z0-9-]*`), and option values are text of at most 4000 characters. A type that is not set up is skipped, with `Report … skipped` in the build log. Report programs run on the cisys server with its plugins and database, so a remote build does not run them and has no report tabs.
 
 ```yaml
 reports:

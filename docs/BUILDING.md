@@ -213,7 +213,7 @@ Backend tests run against a real PostgreSQL that Quarkus Dev Services starts in 
 mvn test
 ```
 
-An opt-in smoke test runs a real build of a local repository's workflow in an `alpine:3.23` container. It needs a trusted Linux host with Podman 5 or later (or Docker) and `alpine:3.23` pulled (`podman pull docker.io/library/alpine:3.23`). CI runs it with Podman on Ubuntu 26.04:
+An opt-in smoke test runs a real build of a local repository's workflow in an `alpine:3.23` container. It needs a trusted Linux host with Podman 5 or later (or Docker) and `alpine:3.23` pulled (`podman pull docker.io/library/alpine:3.23`). CI runs it with Podman on Ubuntu 26.04, together with the remote agent end-to-end test:
 
 ```bash
 CISYS_RUNNER_SMOKE=true mvn -Dtest=RunnerSmokeTest test
@@ -286,3 +286,71 @@ The `platform-start`, `platform-stop` and `reset` targets use Podman Compose whe
 
 Use Docker Desktop with its WSL 2 backend and Ubuntu. Extract or clone the project into your Ubuntu home directory, install Java, Maven, Node.js 24 and npm inside Ubuntu, and follow the steps above from an Ubuntu terminal. Open
 <http://localhost:6173> in your Windows browser.
+
+## Run a builder agent
+
+A remote builder agent claims builds from a running cisys server and executes them with Podman on
+the builder host. The agent uses the server's source archive and never opens the server database.
+Podman 5 or later is required on the builder host.
+
+The standard build is a Quarkus fast-jar: it produces the `target/quarkus-app` directory, not an
+executable `*-runner.jar`. Build the project on the builder host (or copy the `target/quarkus-app`
+directory there) and run the agent from it, using the fast-jar classpath:
+
+```sh
+install -m 600 /dev/null /etc/cisys/builder-credential
+printf '%s' "$BUILDER_CREDENTIAL" > /etc/cisys/builder-credential
+
+CISYS_AGENT_SERVER=https://cisys.example.com \
+CISYS_AGENT_CREDENTIAL=/etc/cisys/builder-credential \
+CISYS_AGENT_SLOTS=2 \
+java -cp 'target/quarkus-app/app/*:target/quarkus-app/lib/main/*:target/quarkus-app/lib/boot/*' \
+  ai.mnemosyne.cisys.AgentMain
+```
+
+On Windows, use `;` instead of `:` as the classpath separator.
+
+The server that hosts the builders needs the feature and a dedicated archive directory:
+
+```sh
+CISYS_BUILDERS_ENABLED=true \
+CISYS_BUILDERS_SOURCE_ARCHIVE_DIR=/var/lib/cisys/source-archives \
+java -jar target/quarkus-app/quarkus-run.jar
+```
+
+The builder API requires TLS unless the request comes from loopback or
+`CISYS_BUILDERS_ALLOW_INSECURE=true` is set for local development. Builder credentials are opaque
+tokens verified by `BuilderAuthFilter`; they are not OIDC access tokens. The server therefore sets
+`quarkus.http.auth.proactive=false` in `application.properties`: authentication happens on demand,
+so OIDC never introspects a builder credential, while user endpoints still require OIDC through
+their `@Authenticated` annotations. That property is fixed at build time, so do not try to
+override it in the runtime environment.
+
+| Variable | Default | Meaning |
+| :-- | :-- | :-- |
+| `CISYS_AGENT_SERVER` | required | Server base URL. Must be `https` unless `CISYS_AGENT_INSECURE=true`. |
+| `CISYS_AGENT_CREDENTIAL` | required | Credential file. It must not be group- or world-readable (mode 600); the agent refuses to start otherwise. |
+| `CISYS_AGENT_SLOTS` | `1` | Builds the agent may run at once. |
+| `CISYS_AGENT_WORK` | `${java.io.tmpdir}/cisys-agent` | Temporary source archive and workspace root. |
+| `CISYS_AGENT_CHUNK_BYTES` | `262144` | Log chunk size sent to the server. |
+| `CISYS_AGENT_INSECURE` | `false` | Development only: allow a plain-HTTP server URL. |
+
+The agent sends a random session id per process, heartbeats the builds it is preparing or running,
+downloads the source archive and verifies its size and SHA-256, acknowledges the start, and only
+then starts the container. Build output is uploaded in ordered chunks and the result is retried until
+the server accepts it. A job the agent cannot run is reported `FAILED` with a reason; it is never
+placed back on the queue. The wire protocol and its state machine are documented in
+[BUILDER_PROTOCOL.md](BUILDER_PROTOCOL.md).
+
+Network access matches a local build: the job carries the server's `cisys.build.network.ports`, and
+the agent's egress proxy enforces the same hosts and ports. Some features do not run remotely. The
+build cache lives on the server, so a remote build neither reads nor writes it; report plugins run
+and store their results on the server, so remote builds have no reports; and project build secrets
+are not delivered to remote builders, so a remote workflow that declares secrets fails rather than
+running with empty values. Artifacts are still collected and uploaded as usual.
+
+Disabling `CISYS_BUILDERS_ENABLED` stops new claims and presence tracking, but the lease reaper
+keeps running. A remote build that was already running when the feature was disabled cannot renew
+its lease and is failed after the normal lease and grace windows instead of staying `RUNNING`
+indefinitely. Drain or stop running builds before disabling the feature if they should finish
+normally.

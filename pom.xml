@@ -26,6 +26,10 @@
       <artifactId>org.eclipse.jgit</artifactId>
       <version>8.0.0.202612020050-r</version>
     </dependency>
+    <dependency>
+      <groupId>org.apache.commons</groupId>
+      <artifactId>commons-compress</artifactId>
+    </dependency>
     <!-- Native image support for JGit; the JGit version above takes precedence. -->
     <dependency>
       <groupId>io.quarkiverse.jgit</groupId>

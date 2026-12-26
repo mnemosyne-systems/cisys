@@ -23,9 +23,18 @@ public class AuditContext {
 
   @Inject SecurityIdentity identity;
   @Inject AuditRequest request;
+  @Inject BuilderRequestContext builderContext;
 
-  /** The authenticated caller, or an anonymous actor when there is no JWT subject. */
+  /**
+   * The authenticated caller, or an anonymous actor when there is no JWT subject. Builder requests
+   * authenticate with their own credential, not OIDC, so they are identified from {@link
+   * BuilderRequestContext} without touching {@link SecurityIdentity}.
+   */
   AuditActor actor() {
+    Long builderId = builderContext.id();
+    if (builderId != null) {
+      return new AuditActor("builder:" + builderId, builderContext.name(), List.of("builder"));
+    }
     String subject = null;
     String username = null;
     if (identity.getPrincipal() instanceof JsonWebToken jwt) {

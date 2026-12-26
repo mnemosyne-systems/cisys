@@ -71,3 +71,13 @@ export function triggerLabel(trigger, provider) {
 export function startedAt(build) {
   return build.startedAt ? formatDateTime(build.startedAt) : "Not started";
 }
+
+/** Where a build ran: remote builders are opt-in per project, local is the default. */
+export function locationLabel(location) {
+  return location === "REMOTE" ? "Remote" : "Local";
+}
+
+/** A REMOTE build stays QUEUED until a builder claims it. */
+export function waitingForRemoteBuilder(build) {
+  return build?.location === "REMOTE" && build?.status === "QUEUED";
+}

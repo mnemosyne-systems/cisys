@@ -32,7 +32,7 @@ class BuildLogTest {
   @Inject BuildLogs logs;
   @Inject BuildRunner runner;
 
-  static final class Sink implements BuildRunner.LogSink {
+  static final class Sink implements BuildRuntime.LogSink {
     final ByteArrayOutputStream bytes = new ByteArrayOutputStream();
 
     @Override
@@ -49,9 +49,9 @@ class BuildLogTest {
     }
   }
 
-  private static BuildRunner.Streamed sh(String script, BuildRunner.LogSink sink, long maxBytes)
+  private static BuildRuntime.Streamed sh(String script, BuildRuntime.LogSink sink, long maxBytes)
       throws Exception {
-    return BuildRunner.stream(List.of("sh", "-c", script), 60, sink, maxBytes);
+    return BuildRuntime.stream(List.of("sh", "-c", script), 60, sink, maxBytes);
   }
 
   static Long project() {
@@ -138,15 +138,15 @@ class BuildLogTest {
   void stagesShareOneLogBudget() throws Exception {
     Sink sink = new Sink();
     var first = sh("head -c 600 /dev/zero", sink, 1000);
-    assertEquals(400, BuildRunner.remainingLogBytes(1000, first));
-    var second = sh("head -c 600 /dev/zero", sink, BuildRunner.remainingLogBytes(1000, first));
+    assertEquals(400, BuildRuntime.remainingLogBytes(1000, first));
+    var second = sh("head -c 600 /dev/zero", sink, BuildRuntime.remainingLogBytes(1000, first));
     assertTrue(second.truncated());
     assertEquals(1000, sink.bytes().length);
 
     Sink full = new Sink();
     first = sh("head -c 1500 /dev/zero", full, 1000);
-    assertEquals(0, BuildRunner.remainingLogBytes(1000, first));
-    second = sh("head -c 600 /dev/zero", full, BuildRunner.remainingLogBytes(1000, first));
+    assertEquals(0, BuildRuntime.remainingLogBytes(1000, first));
+    second = sh("head -c 600 /dev/zero", full, BuildRuntime.remainingLogBytes(1000, first));
     assertEquals(0, second.code());
     assertEquals(600, second.totalBytes());
     assertEquals(1000, full.bytes().length);
@@ -188,7 +188,7 @@ class BuildLogTest {
     Sink sink = new Sink();
     long start = System.nanoTime();
     var r =
-        BuildRunner.stream(
+        BuildRuntime.stream(
             List.of("sh", "-c", "echo hi; sleep 30 &"), 20, sink, Long.MAX_VALUE, 300, 300);
     assertTrue(
         System.nanoTime() - start < TimeUnit.SECONDS.toNanos(10),
@@ -199,7 +199,7 @@ class BuildLogTest {
 
   @Test
   void sinkFailureKeepsDraining() throws Exception {
-    BuildRunner.LogSink failing =
+    BuildRuntime.LogSink failing =
         (b, off, len) -> {
           throw new IllegalStateException("storage down");
         };

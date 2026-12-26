@@ -10,6 +10,7 @@ package ai.mnemosyne.cisys;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.nullValue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -176,6 +177,37 @@ class BuildQueueResourceTest {
                       AuditOutcome.SUCCESS));
       assertEquals(1, events);
     }
+  }
+
+  @Test
+  @TestSecurity(user = "admin", roles = "admin")
+  @JwtSecurity(claims = @Claim(key = "sub", value = "admin-id"))
+  void exposesLocationAndAssignedBuilder() {
+    Long p = project();
+    Long running = build(p, Build.Status.RUNNING, 5);
+    Long queued = build(p, Build.Status.QUEUED, 10);
+    QuarkusTransaction.requiringNew()
+        .run(() -> {
+          Build remoteRunning = Build.findById(running);
+          remoteRunning.location = Build.Location.REMOTE;
+          remoteRunning.builderDisplayName = "builder-a";
+          Build remoteQueued = Build.findById(queued);
+          remoteQueued.location = Build.Location.REMOTE;
+        });
+
+    given()
+        .get("/api/queue")
+        .then()
+        .statusCode(200)
+        .body(
+            "find { it.id == " + running + " }.location",
+            equalTo("REMOTE"),
+            "find { it.id == " + running + " }.builderDisplayName",
+            equalTo("builder-a"),
+            "find { it.id == " + queued + " }.location",
+            equalTo("REMOTE"),
+            "find { it.id == " + queued + " }.builderDisplayName",
+            nullValue());
   }
 
   @Test
