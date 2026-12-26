@@ -218,6 +218,26 @@ class ScheduledBuildsTest {
   }
 
   @Test
+  void lateTickQueuesShiftedSlotAfterRegularSlotAlreadyFired() throws Exception {
+    Path repo = repository();
+    workflow(repo);
+    Long projectId = project(repo);
+    Instant shifted = Instant.parse("2026-10-03T15:45:00Z");
+    Long id = schedule(projectId, "main", shifted, Instant.parse("2026-10-03T15:30:00Z"), true);
+    QuarkusTransaction.requiringNew()
+        .run(() -> {
+          BuildSchedule schedule = BuildSchedule.findById(id);
+          schedule.cron = "15,30 2 * * *";
+          schedule.timeZone = "Australia/Lord_Howe";
+        });
+    Instant tick = Instant.parse("2026-10-03T15:49:54Z");
+    assertEquals(1, schedules.run(tick));
+    assertEquals(shifted, lastFiredAt(id));
+    assertEquals(0, schedules.run(tick));
+    assertEquals(1, builds(projectId).size());
+  }
+
+  @Test
   void nothingRunsWhileScheduledBuildsAreOff() throws Exception {
     schedulesEnabled(false);
     Path repo = repository();

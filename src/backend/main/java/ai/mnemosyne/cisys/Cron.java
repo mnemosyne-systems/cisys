@@ -15,6 +15,7 @@ import java.time.LocalTime;
 import java.time.ZoneId;
 import java.time.ZonedDateTime;
 import java.time.temporal.ChronoUnit;
+import java.time.zone.ZoneOffsetTransition;
 import java.util.BitSet;
 import java.util.Locale;
 import java.util.Map;
@@ -84,6 +85,15 @@ public final class Cron {
   public Instant next(Instant after, ZoneId zone) {
     LocalDateTime from =
         LocalDateTime.ofInstant(after, zone).truncatedTo(ChronoUnit.MINUTES).plusMinutes(1);
+    // Include a transition at exactly 'after'. Its shifted slots may still be in the future.
+    ZoneOffsetTransition transition = zone.getRules().previousTransition(after.plusNanos(1));
+    if (transition != null
+        && transition.isGap()
+        && after.isBefore(transition.getInstant().plus(transition.getDuration()))) {
+      from = transition.getDateTimeBefore();
+    }
+
+    Instant shifted = null;
     LocalDate day = from.toLocalDate();
     for (int i = 0; i < MAX_DAYS; i++, day = day.plusDays(1)) {
       if (!matches(day)) {
@@ -93,15 +103,23 @@ public final class Cron {
       for (int h = hours.nextSetBit(start.getHour()); h >= 0; h = hours.nextSetBit(h + 1)) {
         int first = h == start.getHour() ? start.getMinute() : 0;
         for (int m = minutes.nextSetBit(first); m >= 0; m = minutes.nextSetBit(m + 1)) {
-          // A time in a daylight saving gap moves forward by the gap, as in cron implementations.
-          Instant candidate = ZonedDateTime.of(day, LocalTime.of(h, m), zone).toInstant();
-          if (candidate.isAfter(after)) {
-            return candidate;
+          LocalDateTime slot = day.atTime(h, m);
+          ZonedDateTime resolved = slot.atZone(zone);
+          Instant candidate = resolved.toInstant();
+          if (!candidate.isAfter(after)) {
+            continue;
+          }
+          // A shifted slot can run later than a regular slot that follows it in wall-clock order.
+          if (resolved.toLocalDateTime().equals(slot)) {
+            return shifted != null && shifted.isBefore(candidate) ? shifted : candidate;
+          }
+          if (shifted == null || candidate.isBefore(shifted)) {
+            shifted = candidate;
           }
         }
       }
     }
-    return null;
+    return shifted;
   }
 
   /** The most recent matching minute at or before {@code at} in {@code zone}, or null if none. */
@@ -119,15 +137,45 @@ public final class Cron {
           if (!minutes.get(m)) {
             continue;
           }
-          // A time in a daylight saving gap moves forward by the gap, as in cron implementations.
           Instant candidate = ZonedDateTime.of(day, LocalTime.of(h, m), zone).toInstant();
           if (!candidate.isAfter(at)) {
-            return candidate;
+            return latestAfterGap(candidate, at, zone);
           }
         }
       }
     }
     return null;
+  }
+
+  private Instant latestAfterGap(Instant candidate, Instant at, ZoneId zone) {
+    // Use the candidate's transition so a later lookup can still recover an older shifted slot.
+    ZoneOffsetTransition transition = zone.getRules().previousTransition(candidate.plusNanos(1));
+    if (transition == null
+        || !transition.isGap()
+        || !candidate.isBefore(transition.getInstant().plus(transition.getDuration()))) {
+      return candidate;
+    }
+
+    // Within the shifted interval, an earlier wall-clock slot can be the later instant.
+    LocalDateTime start = transition.getDateTimeBefore();
+    LocalDateTime slot = start.truncatedTo(ChronoUnit.MINUTES);
+    if (slot.isBefore(start)) {
+      slot = slot.plusMinutes(1);
+    }
+    Instant latest = candidate;
+    for (; slot.isBefore(transition.getDateTimeAfter()); slot = slot.plusMinutes(1)) {
+      Instant shifted = slot.toInstant(transition.getOffsetBefore());
+      if (shifted.isAfter(at)) {
+        break;
+      }
+      if (shifted.isAfter(latest)
+          && hours.get(slot.getHour())
+          && minutes.get(slot.getMinute())
+          && matches(slot.toLocalDate())) {
+        latest = shifted;
+      }
+    }
+    return latest;
   }
 
   private boolean matches(LocalDate day) {

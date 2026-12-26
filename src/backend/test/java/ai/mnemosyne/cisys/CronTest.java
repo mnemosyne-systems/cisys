@@ -73,6 +73,38 @@ class CronTest {
   }
 
   @Test
+  void daylightSavingGapStillOffersShiftedSlotAfterTransition() {
+    assertEquals(
+        Instant.parse("2026-03-29T01:30:00Z"),
+        next("30 2 * * *", "2026-03-29T01:00:00Z", "Europe/Berlin"));
+    assertEquals(
+        Instant.parse("2026-03-29T01:30:00Z"),
+        next("30 2 * * *", "2026-03-29T01:29:59Z", "Europe/Berlin"));
+    assertEquals(
+        Instant.parse("2026-03-30T00:30:00Z"),
+        next("30 2 * * *", "2026-03-29T01:30:00Z", "Europe/Berlin"));
+  }
+
+  @Test
+  void daylightSavingGapChoosesEarlierInstantOverEarlierWallTime() {
+    // Lord Howe shifts missing 02:15 to 02:45, so the regular 02:30 slot runs first.
+    assertEquals(
+        Instant.parse("2026-10-03T15:30:00Z"),
+        next("15,30 2 * * *", "2026-10-03T15:29:59Z", "Australia/Lord_Howe"));
+    assertEquals(
+        Instant.parse("2026-10-03T15:45:00Z"),
+        next("15,30 2 * * *", "2026-10-03T15:30:00Z", "Australia/Lord_Howe"));
+  }
+
+  @Test
+  void daylightSavingGapCanShiftSlotAcrossMidnight() {
+    // Apia skipped December 30 in 2011, moving its noon slot to noon on December 31.
+    assertEquals(
+        Instant.parse("2011-12-30T22:00:00Z"),
+        next("0 12 30 12 *", "2011-12-30T10:00:00Z", "Pacific/Apia"));
+  }
+
+  @Test
   void daylightSavingOverlapRunsOnce() {
     // 2026-10-25 02:30 happens twice in Berlin; only the first one runs.
     Instant first = next("30 2 * * *", "2026-10-24T12:00:00Z", "Europe/Berlin");
@@ -80,6 +112,9 @@ class CronTest {
     assertEquals(
         Instant.parse("2026-10-26T01:30:00Z"),
         Cron.parse("30 2 * * *").next(first, ZoneId.of("Europe/Berlin")));
+    assertEquals(
+        Instant.parse("2026-10-26T01:30:00Z"),
+        next("30 2 * * *", "2026-10-25T01:15:00Z", "Europe/Berlin"));
   }
 
   @Test
@@ -114,6 +149,20 @@ class CronTest {
   void nextIsAlwaysAfter() {
     Instant now = Instant.parse("2026-11-30T10:00:00Z");
     assertEquals(Instant.parse("2026-11-30T10:01:00Z"), Cron.parse("* * * * *").next(now, UTC));
+  }
+
+  @Test
+  void mostRecentPicksLatestInstantAfterLordHoweGap() {
+    String cron = "15,30 2 * * *";
+    String zone = "Australia/Lord_Howe";
+    assertEquals(
+        Instant.parse("2026-10-03T15:30:00Z"), mostRecent(cron, "2026-10-03T15:44:59Z", zone));
+    assertEquals(
+        Instant.parse("2026-10-03T15:45:00Z"), mostRecent(cron, "2026-10-03T15:45:00Z", zone));
+    assertEquals(
+        Instant.parse("2026-10-03T15:45:00Z"), mostRecent(cron, "2026-10-03T15:49:54Z", zone));
+    assertEquals(
+        Instant.parse("2026-10-03T15:45:00Z"), mostRecent(cron, "2026-10-04T14:00:00Z", zone));
   }
 
   @Test
