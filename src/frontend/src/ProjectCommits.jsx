@@ -52,7 +52,6 @@ export default function ProjectCommits({ name, branch, load, onOpenBuild }) {
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState(null);
   const [retryAfter, setRetryAfter] = useState(0);
-  const [reload, setReload] = useState(0);
   const offsetRef = useRef(0);
   const requestRef = useRef(0);
 
@@ -103,6 +102,8 @@ export default function ProjectCommits({ name, branch, load, onOpenBuild }) {
           e?.status === 503 ? retryAfterSeconds(e?.retryAfter) : 0;
         setRetryAfter(seconds);
         setError({
+          skip,
+          append,
           status: e?.status ?? null,
           message:
             e?.status === 503
@@ -133,7 +134,7 @@ export default function ProjectCommits({ name, branch, load, onOpenBuild }) {
     return () => {
       requestRef.current += 1;
     };
-  }, [fetchPage, reload]);
+  }, [fetchPage]);
 
   const loadOlder = () => {
     if (loading || loadingMore || !hasMore) return;
@@ -162,8 +163,8 @@ export default function ProjectCommits({ name, branch, load, onOpenBuild }) {
               size="icon"
               title="Try again"
               aria-label="Try again"
-              disabled={error.status === 503 && retryAfter > 0}
-              onClick={() => setReload((n) => n + 1)}
+              disabled={loadingMore || retryAfter > 0}
+              onClick={() => void fetchPage(error.skip, error.append)}
             >
               <RotateCw size={16} aria-hidden="true" />
             </Button>

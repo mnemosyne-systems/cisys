@@ -112,6 +112,46 @@ describe("ProjectCommits", () => {
     );
   });
 
+  it("retries a failed older page without clearing loaded commits", async () => {
+    const load = vi
+      .fn()
+      .mockResolvedValueOnce({
+        commits: [commit("a", "Latest commit")],
+        hasMore: true,
+      })
+      .mockResolvedValueOnce({
+        commits: [commit("b", "Previously loaded commit")],
+        hasMore: true,
+      })
+      .mockRejectedValueOnce(Object.assign(new Error("busy"), { status: 503 }))
+      .mockResolvedValueOnce({
+        commits: [commit("c", "Recovered commit")],
+        hasMore: false,
+      });
+    render(
+      <ProjectCommits
+        name="demo"
+        branch="main"
+        load={load}
+        onOpenBuild={() => {}}
+      />,
+    );
+
+    expect(await screen.findByText("Latest commit")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Load older commits" }));
+    expect(await screen.findByText("Previously loaded commit")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Load older commits" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
+
+    expect(await screen.findByText("Recovered commit")).toBeTruthy();
+    expect(screen.getByText("Latest commit")).toBeTruthy();
+    expect(screen.getByText("Previously loaded commit")).toBeTruthy();
+    expect(load).toHaveBeenNthCalledWith(
+      4,
+      "/project-pages/demo/commits?branch=main&skip=2&limit=50",
+    );
+  });
+
   it("resets the list when the branch changes", async () => {
     const load = vi.fn(async (path) =>
       path.includes("branch=dev")
