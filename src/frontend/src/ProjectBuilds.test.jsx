@@ -91,9 +91,13 @@ describe("ProjectBuilds workflow validation", () => {
     render(<Harness load={load} onBuild={onBuild} />);
 
     fireEvent.click(await screen.findByRole("button", { name: "dev" }, FIND));
-    fireEvent.click(
-      screen.getByRole("button", { name: "Validate workflow for dev" }),
-    );
+    expect(screen.getByText("Actions")).toBeTruthy();
+    const verify = screen.getByRole("button", {
+      name: "Validate workflow for dev",
+    });
+    expect(verify.getAttribute("title")).toBe("Validate workflow for dev");
+    expect(verify.textContent).toBe("");
+    fireEvent.click(verify);
     expect(await screen.findByText(diagnostic, {}, FIND)).toBeTruthy();
     expect(screen.getByText(revision)).toBeTruthy();
     expect(load).toHaveBeenCalledWith("/projects/1/workflows/validate", {
@@ -107,9 +111,10 @@ describe("ProjectBuilds workflow validation", () => {
     expect(screen.queryByText(revision)).toBeNull();
   });
 
-  it("hides validation when the caller cannot start builds", async () => {
+  it("hides validation and actions column when the caller cannot start builds", async () => {
     render(<Harness load={projectLoad()} />);
     expect(await screen.findByText("No builds", {}, FIND)).toBeTruthy();
+    expect(screen.queryByText("Actions")).toBeNull();
     expect(
       screen.queryByRole("button", { name: /Validate workflow/ }),
     ).toBeNull();

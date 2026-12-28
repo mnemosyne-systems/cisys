@@ -8,6 +8,7 @@
 
 import React, { useEffect, useRef, useState } from "react";
 import {
+  CheckCircle2,
   ChevronDown,
   GitBranch,
   Hammer,
@@ -32,57 +33,31 @@ import {
   triggerLabel,
 } from "./build-format";
 
-function WorkflowValidation({ projectId, branch, load }) {
+function WorkflowValidationStatus({ pending, result, error }) {
   const { t } = useTranslation();
-  const [pending, setPending] = useState(false);
-  const [result, setResult] = useState(null);
-  const [error, setError] = useState("");
-  const validate = async () => {
-    setPending(true);
-    setResult(null);
-    setError("");
-    try {
-      setResult(
-        await load(`/projects/${projectId}/workflows/validate`, {
-          method: "POST",
-          body: JSON.stringify({ branch }),
-        }),
-      );
-    } catch (e) {
-      setError(e.message || t("workflowValidation.failed"));
-    } finally {
-      setPending(false);
-    }
-  };
-
+  if (!pending && !result && !error) return null;
   return (
     <div className="mb-3">
-      <Button
-        type="button"
-        size="sm"
-        variant="outline"
-        className="h-auto min-h-9 max-w-full py-1 whitespace-normal wrap-anywhere"
-        disabled={pending}
-        onClick={() => void validate()}
-      >
-        {t("workflowValidation.action", { branch })}
-      </Button>
-      <div role="status" className="mt-1 text-sm">
-        {pending && t("workflowValidation.checking")}
-        {result && (
-          <>
-            <p className="whitespace-pre-wrap wrap-anywhere">
-              {result.valid ? t("workflowValidation.valid") : result.diagnostic}
-            </p>
-            <p>
-              {t("workflowValidation.commit")}{" "}
-              <code className="break-all" dir="ltr">
-                {result.revision}
-              </code>
-            </p>
-          </>
-        )}
-      </div>
+      {(pending || result) && (
+        <div role="status" className="mt-1 text-sm">
+          {pending && t("workflowValidation.checking")}
+          {result && (
+            <>
+              <p className="whitespace-pre-wrap wrap-anywhere">
+                {result.valid
+                  ? t("workflowValidation.valid")
+                  : result.diagnostic}
+              </p>
+              <p>
+                {t("workflowValidation.commit")}{" "}
+                <code className="break-all" dir="ltr">
+                  {result.revision}
+                </code>
+              </p>
+            </>
+          )}
+        </div>
+      )}
       {error && (
         <p role="alert" className="error-message">
           {error}
@@ -119,11 +94,18 @@ export default function ProjectBuilds({
   const [loadedQuery, setLoadedQuery] = useState(null);
   const [dates, setDates] = useState({ from: "", to: "" });
   const [startingBranch, setStartingBranch] = useState(null);
+  const [validation, setValidation] = useState({
+    branch: "",
+    pending: false,
+    result: null,
+    error: "",
+  });
   const [reload, setReload] = useState(0);
   const projectId = page?.project?.id;
   // Latest page, so the polling loop can decide whether a build is still active without restarting.
   const pageRef = useRef(undefined);
   const requestSequence = useRef(0);
+  const validationSequence = useRef(0);
   // main is the default branch; older repositories still use master. There is no "all branches" view.
   const branchNames = branches || [];
   const defaultBranch = branchNames.includes("main")
@@ -255,8 +237,31 @@ export default function ProjectBuilds({
     if (branch !== activeBranch) {
       setHistory(null);
       setLoadedQuery(null);
+      validationSequence.current += 1;
+      setValidation({ branch: "", pending: false, result: null, error: "" });
     }
     setSelectedBranch(branch);
+  };
+  const validateWorkflow = async (branch) => {
+    selectBranch(branch);
+    const requestId = ++validationSequence.current;
+    setValidation({ branch, pending: true, result: null, error: "" });
+    try {
+      const result = await load(`/projects/${project.id}/workflows/validate`, {
+        method: "POST",
+        body: JSON.stringify({ branch }),
+      });
+      if (requestId !== validationSequence.current) return;
+      setValidation({ branch, pending: false, result, error: "" });
+    } catch (e) {
+      if (requestId !== validationSequence.current) return;
+      setValidation({
+        branch,
+        pending: false,
+        result: null,
+        error: e.message || t("workflowValidation.failed"),
+      });
+    }
   };
   const changeDates = (next) => {
     setHistory(null);
@@ -346,9 +351,14 @@ export default function ProjectBuilds({
       )}
       <div className="project-layout">
         <aside className="branch-panel" aria-label="Branches">
-          <h2 className="branch-panel-title">
-            <GitBranch size={14} aria-hidden="true" /> Branches
-          </h2>
+          <div className="branch-panel-header">
+            <h2 className="branch-panel-title">
+              <GitBranch size={14} aria-hidden="true" /> Branches
+            </h2>
+            {onBuild && (
+              <span className="branch-panel-actions-label">Actions</span>
+            )}
+          </div>
           {branches === null && !branchesError ? (
             <p className="branch-panel-note">Loading branches…</p>
           ) : branchNames.length === 0 && !branchesError ? (
@@ -366,16 +376,28 @@ export default function ProjectBuilds({
                     {branch}
                   </button>
                   {onBuild && (
-                    <button
-                      type="button"
-                      className="branch-build"
-                      title={`Build ${branch} with .cisys/workflows/ci.yml`}
-                      aria-label={`Build ${branch}`}
-                      disabled={startingBranch !== null}
-                      onClick={() => void startBuild(branch)}
-                    >
-                      <Hammer size={16} aria-hidden="true" />
-                    </button>
+                    <div className="branch-actions">
+                      <button
+                        type="button"
+                        className="branch-verify"
+                        title={t("workflowValidation.action", { branch })}
+                        aria-label={t("workflowValidation.action", { branch })}
+                        disabled={validation.pending}
+                        onClick={() => void validateWorkflow(branch)}
+                      >
+                        <CheckCircle2 size={16} aria-hidden="true" />
+                      </button>
+                      <button
+                        type="button"
+                        className="branch-build"
+                        title={`Build ${branch} with .cisys/workflows/ci.yml`}
+                        aria-label={`Build ${branch}`}
+                        disabled={startingBranch !== null}
+                        onClick={() => void startBuild(branch)}
+                      >
+                        <Hammer size={16} aria-hidden="true" />
+                      </button>
+                    </div>
                   )}
                 </li>
               ))}
@@ -386,12 +408,11 @@ export default function ProjectBuilds({
           )}
         </aside>
         <Tabs value={tab} onValueChange={onTabChange} className="project-tabs">
-          {onBuild && activeBranch && (
-            <WorkflowValidation
-              key={activeBranch}
-              projectId={project.id}
-              branch={activeBranch}
-              load={load}
+          {onBuild && activeBranch && validation.branch === activeBranch && (
+            <WorkflowValidationStatus
+              pending={validation.pending}
+              result={validation.result}
+              error={validation.error}
             />
           )}
           <TabsList>

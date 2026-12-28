@@ -317,11 +317,25 @@ body {
   position: sticky;
   top: 1rem;
 }
+.branch-panel-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin: 0 0 0.6rem;
+}
 .branch-panel-title {
   display: flex;
   align-items: center;
   gap: 0.4rem;
-  margin: 0 0 0.6rem;
+  margin: 0;
+  font-size: 0.8rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted-foreground);
+}
+.branch-panel-actions-label {
   font-size: 0.8rem;
   font-weight: 700;
   letter-spacing: 0.04em;
@@ -360,6 +374,32 @@ body {
 .branch-item .branch-option {
   flex: 1;
   min-width: 0;
+}
+.branch-actions {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+}
+.branch-verify {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 2rem;
+  height: 2rem;
+  border: 1px solid var(--card-border);
+  border-radius: 0.35rem;
+  background: transparent;
+  color: var(--body-text);
+  cursor: pointer;
+}
+.branch-verify:hover:not(:disabled) {
+  background: var(--surface-accent);
+}
+.branch-verify:disabled {
+  opacity: 0.5;
+  cursor: default;
 }
 .branch-build {
   flex: none;
