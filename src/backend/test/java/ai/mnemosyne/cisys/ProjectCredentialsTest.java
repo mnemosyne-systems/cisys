@@ -22,29 +22,76 @@ import org.junit.jupiter.api.Test;
 class ProjectCredentialsTest {
   /** Substitutes environment and team lookups so the resolution order is observable. */
   static class Fake extends ProjectCredentials {
-    final Map<String, String> environment = new HashMap<>();
-    final Map<Long, String> secrets = new HashMap<>();
+    final Map<String, String> environment;
+    final Map<Long, String> secrets;
     final Map<Long, Team> teams = new HashMap<>();
-    final List<String> calls = new ArrayList<>();
+    final List<String> calls;
 
-    @Override
-    protected String env(String reference) {
-      calls.add("env:" + reference);
-      String token = environment.get(reference);
-      if (token == null) {
-        throw new IllegalStateException("Missing Git credential");
-      }
-      return token;
+    Fake() {
+      this(new HashMap<>(), new HashMap<>(), new ArrayList<>());
     }
 
-    @Override
-    protected String secret(Project project) {
-      calls.add("secret");
-      String token = secrets.get(project.teamId);
-      if (token == null) {
-        throw new CredentialCipher.CredentialException("The stored team credential is missing");
-      }
-      return token;
+    private Fake(Map<String, String> environment, Map<Long, String> secrets, List<String> calls) {
+      super(
+          List.of(
+              new CredentialProvider() {
+                @Override
+                public String scheme() {
+                  return TeamSecretCredentialProvider.SCHEME;
+                }
+
+                @Override
+                public boolean isConfigured() {
+                  return true;
+                }
+
+                @Override
+                public boolean supports(String reference) {
+                  return isStoredSecret(reference);
+                }
+
+                @Override
+                public SecretValue resolve(CredentialContext context) {
+                  calls.add("secret");
+                  String token = secrets.get(context.project().teamId);
+                  if (token == null) {
+                    throw new CredentialCipher.CredentialException(
+                        "The stored team credential is missing");
+                  }
+                  return SecretValue.of(token);
+                }
+              },
+              new CredentialProvider() {
+                @Override
+                public String scheme() {
+                  return EnvCredentialProvider.SCHEME;
+                }
+
+                @Override
+                public boolean isConfigured() {
+                  return true;
+                }
+
+                @Override
+                public boolean supports(String reference) {
+                  return reference != null
+                      && EnvCredentialProvider.PATTERN.matcher(reference).matches();
+                }
+
+                @Override
+                public SecretValue resolve(CredentialContext context) {
+                  String reference = context.reference();
+                  calls.add("env:" + reference);
+                  String token = environment.get(reference);
+                  if (token == null) {
+                    throw new IllegalStateException("Missing Git credential");
+                  }
+                  return SecretValue.of(token);
+                }
+              }));
+      this.environment = environment;
+      this.secrets = secrets;
+      this.calls = calls;
     }
 
     @Override
@@ -83,7 +130,7 @@ class ProjectCredentialsTest {
     credentials.secrets.put(7L, "stored-token");
     credentials.environment.put("CISYS_GIT_ENV", "env-token");
 
-    assertEquals("stored-token", credentials.token(p));
+    assertToken("stored-token", credentials.token(p));
     assertEquals(List.of("secret"), credentials.calls);
   }
 
@@ -93,7 +140,7 @@ class ProjectCredentialsTest {
     Fake credentials = credentialsWithTeam(p);
     credentials.environment.put("CISYS_GIT_ENV", "env-token");
 
-    assertEquals("env-token", credentials.token(p));
+    assertToken("env-token", credentials.token(p));
   }
 
   @Test
@@ -103,7 +150,7 @@ class ProjectCredentialsTest {
     credentials.secrets.put(7L, "stored-token");
     credentials.environment.put("CISYS_GIT_ADMIN", "admin-token");
 
-    assertEquals("admin-token", credentials.token(p, "CISYS_GIT_ADMIN"));
+    assertToken("admin-token", credentials.token(p, "CISYS_GIT_ADMIN"));
     assertEquals(List.of("env:CISYS_GIT_ADMIN"), credentials.calls);
   }
 
@@ -115,7 +162,7 @@ class ProjectCredentialsTest {
     credentials.teams.get(7L).tokenSecret = null;
     credentials.environment.put("CISYS_GIT_ENV", "env-token");
 
-    assertEquals("env-token", credentials.token(p, ProjectCredentials.storedSecret(7L)));
+    assertToken("env-token", credentials.token(p, ProjectCredentials.storedSecret(7L)));
   }
 
   @Test
@@ -134,7 +181,7 @@ class ProjectCredentialsTest {
     Project p = project(true, null, "stored");
     Fake credentials = credentialsWithTeam(p);
     credentials.secrets.put(7L, "stored-token");
-    assertEquals("stored-token", credentials.token(p));
+    assertToken("stored-token", credentials.token(p));
 
     p.privateRepository = false;
     assertFalse(credentials.configured(p), "a public project has no configured credential");
@@ -144,7 +191,7 @@ class ProjectCredentialsTest {
     assertEquals(List.of("secret"), credentials.calls, "the public project read no secret");
 
     p.privateRepository = true;
-    assertEquals("stored-token", credentials.token(p), "a private project resolves it again");
+    assertToken("stored-token", credentials.token(p));
     assertEquals(ProjectCredentials.storedSecret(7L), credentials.snapshotRef(p));
   }
 
@@ -178,10 +225,13 @@ class ProjectCredentialsTest {
     build.credentialRef = ProjectCredentials.storedSecret(7L);
     build.repositoryUrl = p.repositoryUrl;
 
-    assertEquals("stored-token", credentialsRunner(credentials).tokenFor(build, p));
+    assertToken("stored-token", credentialsRunner(credentials).tokenFor(build, p));
     p.repositoryUrl = "https://github.com/example/other-repository";
     assertThrows(
         IllegalStateException.class, () -> credentialsRunner(credentials).tokenFor(build, p));
+    assertThrows(
+        IllegalStateException.class,
+        () -> credentials.validateBinding(p, build.credentialRef, build.repositoryUrl));
   }
 
   @Test
@@ -204,6 +254,9 @@ class ProjectCredentialsTest {
         assertThrows(
             IllegalStateException.class, () -> credentialsRunner(credentials).tokenFor(build, p));
     assertEquals("The team changed since the build was queued", error.getMessage());
+    assertThrows(
+        IllegalStateException.class,
+        () -> credentials.validateBinding(p, build.credentialRef, build.repositoryUrl));
     assertEquals(List.of(), credentials.calls);
   }
 
@@ -228,7 +281,14 @@ class ProjectCredentialsTest {
     build.repositoryUrl = p.repositoryUrl;
     build.credentialRef = "CISYS_GIT_ADMIN";
 
-    assertEquals("admin-token", credentialsRunner(credentials).tokenFor(build, p));
+    assertToken("admin-token", credentialsRunner(credentials).tokenFor(build, p));
+  }
+
+  private static void assertToken(String expected, SecretValue actual) {
+    try (actual) {
+      org.junit.jupiter.api.Assertions.assertNotNull(actual);
+      org.junit.jupiter.api.Assertions.assertTrue(actual.contentEquals(expected));
+    }
   }
 
   private static BuildRunner credentialsRunner(ProjectCredentials credentials) {

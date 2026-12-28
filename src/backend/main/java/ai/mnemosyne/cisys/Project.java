@@ -29,8 +29,11 @@ public class Project extends IdentifiedEntity {
   /** The team that supplies access and, when configured, the repository token for this project. */
   public Long teamId;
 
-  /** The environment variable that holds a read-only token for a private repository. */
-  @Column(length = 100)
+  /**
+   * The credential reference (environment variable or external secret reference) for a private
+   * repository.
+   */
+  @Column(length = 512)
   public String credentialRef;
 
   /** GITHUB or GITLAB, fixed when pull request builds are enabled. */

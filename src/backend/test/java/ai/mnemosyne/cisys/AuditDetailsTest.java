@@ -50,7 +50,9 @@ class AuditDetailsTest {
                 "script",
                 "rm -rf /",
                 "projectPassword",
-                "p"));
+                "p",
+                "credentialRef",
+                "vault:secret/data/repo#token"));
     assertTrue(details.isEmpty(), details.toString());
   }
 

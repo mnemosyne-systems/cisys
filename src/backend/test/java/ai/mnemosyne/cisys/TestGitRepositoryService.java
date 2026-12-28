@@ -37,7 +37,7 @@ public class TestGitRepositoryService extends GitRepositoryService {
   }
 
   @Override
-  protected String token(Project project) {
+  protected SecretValue token(Project project) {
     // A team secret goes through the real resolver, so its decryption is exercised.
     if (project.teamId != null) {
       return super.token(project);
@@ -46,14 +46,15 @@ public class TestGitRepositoryService extends GitRepositoryService {
     if ("CISYS_GIT_MISSING".equals(project.credentialRef)) {
       throw new BranchLookupException("Missing Git credential", null);
     }
-    return project.credentialRef == null ? null : "test-token";
+    return project.credentialRef == null ? null : SecretValue.of("test-token");
   }
 
   @Override
-  protected Collection<String> remoteBranchRefs(String repositoryUrl, String token)
+  protected Collection<String> remoteBranchRefs(String repositoryUrl, SecretValue token)
       throws GitAPIException {
     CALLS.incrementAndGet();
-    CREDENTIAL.set(token);
+    CREDENTIAL.set(
+        token == null ? null : token.contentEquals("test-token") ? "test-token" : token.toString());
     if (repositoryUrl.contains("unreachable")) {
       throw new GitAPIException("unreachable") {};
     }

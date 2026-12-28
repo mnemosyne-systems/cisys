@@ -8,8 +8,8 @@
 
 package ai.mnemosyne.cisys;
 
-import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.quarkus.arc.Arc;
 import io.quarkus.narayana.jta.QuarkusTransaction;
@@ -80,15 +80,19 @@ class ProjectCredentialsThreadTest {
   @Test
   void theProjectTokenResolvesOnABuildThread() throws Exception {
     Project project = detachedProject();
-    assertEquals(token, onPlainThread(() -> credentials.token(project)));
+    try (SecretValue resolved = onPlainThread(() -> credentials.token(project))) {
+      assertTrue(resolved != null && resolved.contentEquals(token));
+    }
   }
 
   @Test
   void aQueuedTeamReferenceResolvesOnABuildThread() throws Exception {
     Project project = detachedProject();
     String reference = ProjectCredentials.storedSecret(teamId);
-    assertEquals(
-        token, onPlainThread(() -> credentials.token(project, reference, project.repositoryUrl)));
+    try (SecretValue resolved =
+        onPlainThread(() -> credentials.token(project, reference, project.repositoryUrl))) {
+      assertTrue(resolved != null && resolved.contentEquals(token));
+    }
   }
 
   /** Loads the project the way BuildRunner does: in its own transaction, used after it ends. */

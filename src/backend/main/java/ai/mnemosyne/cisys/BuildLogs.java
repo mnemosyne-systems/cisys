@@ -345,23 +345,74 @@ public class BuildLogs {
 
     /**
      * Stores every later occurrence of the values, and of each of their lines, as {@link #MASK}.
-     * Lines shorter than {@link #MIN_MASK} are left, as they would hide ordinary output.
+     * Lines shorter than {@link #MIN_MASK} are left, as they would hide ordinary output. Existing
+     * masks are preserved.
      */
     public synchronized void mask(java.util.Collection<String> values) {
-      java.util.Set<String> all = new java.util.HashSet<>();
+      java.util.List<byte[]> added = new java.util.ArrayList<>();
       for (String v : values) {
         if (v == null) {
           continue;
         }
-        all.add(v);
-        v.lines().forEach(all::add);
+        addUtf8Mask(added, v.getBytes(StandardCharsets.UTF_8));
+        v.lines().forEach(line -> addUtf8Mask(added, line.getBytes(StandardCharsets.UTF_8)));
       }
-      masks =
-          all.stream()
-              .filter(v -> v.length() >= MIN_MASK)
-              .map(v -> v.getBytes(StandardCharsets.UTF_8))
-              .sorted((a, b) -> b.length - a.length)
-              .toArray(byte[][]::new);
+      mergeMasks(added);
+    }
+
+    /** Registers a {@link SecretValue} (and its lines) to be masked as {@link #MASK}. */
+    public synchronized void mask(SecretValue secret) {
+      if (secret == null) {
+        return;
+      }
+      byte[] raw = secret.utf8Bytes();
+      try {
+        java.util.List<byte[]> added = new java.util.ArrayList<>();
+        addUtf8Mask(added, java.util.Arrays.copyOf(raw, raw.length));
+        int start = 0;
+        for (int i = 0; i < raw.length; i++) {
+          if (raw[i] == '\n' || raw[i] == '\r') {
+            if (i > start) {
+              addUtf8Mask(added, java.util.Arrays.copyOfRange(raw, start, i));
+            }
+            start = i + 1;
+          }
+        }
+        if (start > 0 && start < raw.length) {
+          addUtf8Mask(added, java.util.Arrays.copyOfRange(raw, start, raw.length));
+        }
+        mergeMasks(added);
+      } finally {
+        java.util.Arrays.fill(raw, (byte) 0);
+      }
+    }
+
+    private static void addUtf8Mask(java.util.List<byte[]> target, byte[] candidate) {
+      if (candidate.length >= MIN_MASK) {
+        target.add(candidate);
+      }
+    }
+
+    private void mergeMasks(java.util.List<byte[]> added) {
+      if (added.isEmpty()) {
+        return;
+      }
+      java.util.List<byte[]> combined = new java.util.ArrayList<>(masks.length + added.size());
+      java.util.Collections.addAll(combined, masks);
+      for (byte[] candidate : added) {
+        boolean duplicate = false;
+        for (byte[] existing : combined) {
+          if (java.util.Arrays.equals(existing, candidate)) {
+            duplicate = true;
+            break;
+          }
+        }
+        if (!duplicate) {
+          combined.add(candidate);
+        }
+      }
+      combined.sort((a, b) -> b.length - a.length);
+      masks = combined.toArray(byte[][]::new);
       hold = masks.length == 0 ? 0 : masks[0].length - 1;
     }
 

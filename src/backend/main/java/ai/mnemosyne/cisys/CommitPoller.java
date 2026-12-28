@@ -161,8 +161,8 @@ public class CommitPoller {
       return 0;
     } catch (Exception e) {
       if (fetchFailures.add(project.id)) {
-        Log.warnf("Project %d: could not fetch; will retry: %s", project.id, reason(e));
-        Log.debugf(e, "Project %d fetch failure", project.id);
+        Log.warnf(
+            "Project %d: %s", project.id, SafeExceptions.format("could not fetch; will retry", e));
       }
       return 0;
     }
@@ -220,20 +220,9 @@ public class CommitPoller {
   private void readFailure(Project project, String branch, Exception e) {
     if (readFailures.add(project.id)) {
       Log.warnf(
-          "Project %d branch %s: could not read the mirror; will retry: %s",
-          project.id, branch, reason(e));
-      Log.debugf(e, "Project %d branch %s mirror read failure", project.id, branch);
+          "Project %d branch %s: %s",
+          project.id, branch, SafeExceptions.format("could not read the mirror; will retry", e));
     }
-  }
-
-  /** The root cause's message, so an expected failure is one line instead of a stack trace. */
-  private static String reason(Throwable e) {
-    Throwable root = e;
-    while (root.getCause() != null && root.getCause() != root) {
-      root = root.getCause();
-    }
-    String message = root.getMessage();
-    return message == null || message.isBlank() ? root.getClass().getSimpleName() : message;
   }
 
   /** Clears every branch cursor while branch polling is off, without touching any mirror. */

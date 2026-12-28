@@ -73,7 +73,12 @@ public class WebhookDispatcher {
    * What one attempt needs, read before the request so no transaction stays open meanwhile. The
    * secret is null when it cannot be decrypted.
    */
-  record Claim(Long id, String url, String secret, String event, String payload) {}
+  record Claim(Long id, String url, String secret, String event, String payload) {
+    @Override
+    public String toString() {
+      return "Claim[id=" + id + ", event=" + event + "]";
+    }
+  }
 
   /** A status code, or an error when there is none or it was not 2xx. */
   record Outcome(Integer status, String error) {
@@ -180,9 +185,7 @@ public class WebhookDispatcher {
       int status = transport.post(target, headers, body);
       return new Outcome(status, status >= 200 && status < 300 ? null : "HTTP " + status);
     } catch (IOException | RuntimeException e) {
-      String message = e.getMessage();
-      return new Outcome(
-          null, e.getClass().getSimpleName() + (message == null ? "" : ": " + message));
+      return new Outcome(null, SafeExceptions.format("Delivery failed", e));
     }
   }
 

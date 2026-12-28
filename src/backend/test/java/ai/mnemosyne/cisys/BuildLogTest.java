@@ -330,6 +330,23 @@ class BuildLogTest {
   }
 
   @Test
+  void writerMasksGitSecretValueAndWorkflowSecretsTogether() {
+    long id = newBuild();
+    String gitToken = "ghp_git_token_123456";
+    String workflowSecret = "npm_workflow_789012";
+    try (var w = logs.open(id);
+        SecretValue secret = SecretValue.of(gitToken)) {
+      w.mask(secret);
+      w.mask(List.of(workflowSecret));
+      w.line("clone=" + gitToken + " npm=" + workflowSecret);
+    }
+    String output = logs.readAll(id);
+    assertFalse(output.contains(gitToken));
+    assertFalse(output.contains(workflowSecret));
+    assertEquals("clone=*** npm=***\n", output);
+  }
+
+  @Test
   void deletingBuildRemovesItsLargeObject() {
     long id = newBuild();
     try (var w = logs.open(id)) {
@@ -393,5 +410,58 @@ class BuildLogTest {
     } finally {
       logs.failWrites(false);
     }
+  }
+
+  @Test
+  void failedBuildLogShowsReasonAndMasksGitToken() throws Exception {
+    long id = newBuild();
+    String gitToken = "ghp_build_log_secret_token_987";
+    BuildRunner failing =
+        new BuildRunner() {
+          @Override
+          String prepareWorkspace(
+              java.nio.file.Path workspace,
+              String url,
+              String branch,
+              java.util.function.Supplier<SecretValue> tokenSupplier,
+              String expectedRevision,
+              java.nio.file.Path localMirror,
+              int maxCheckoutMib,
+              int maxCheckoutFiles,
+              java.util.function.BooleanSupplier cancelled,
+              boolean requireLocalMirror,
+              BuildLogs.Writer log) {
+            try (SecretValue token = tokenSupplier.get()) {
+              log.mask(token);
+              throw new IllegalArgumentException(
+                  "Remote rejected "
+                      + gitToken
+                      + " at https://x-access-token:"
+                      + gitToken
+                      + "@github.com/org/repo.git?token="
+                      + gitToken
+                      + ": Permission denied");
+            }
+          }
+        };
+    failing.logs = logs;
+    failing.runtime = "podman";
+    failing.logMaxBytes = 1_048_576L;
+
+    failing.run(
+        id,
+        "https://github.com/org/repo.git",
+        "main",
+        () -> SecretValue.of(gitToken),
+        null,
+        null,
+        false,
+        null,
+        null);
+
+    String output = logs.readAll(id);
+    assertTrue(output.contains("Build failed (IllegalArgumentException:"), output);
+    assertTrue(output.contains("https://github.com/org/repo.git: Permission denied"), output);
+    assertFalse(output.contains(gitToken), output);
   }
 }

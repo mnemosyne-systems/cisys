@@ -85,6 +85,14 @@ class SchemaUpgradeTest {
         assertTrue(
             columnExists(upgraded, "notificationdelivery", "commentid"),
             "the upgrade adds notificationdelivery.commentid");
+        assertEquals(
+            512,
+            columnLength(upgraded, "project", "credentialref"),
+            "the upgrade widens project.credentialref");
+        assertEquals(
+            512,
+            columnLength(upgraded, "build", "credentialref"),
+            "the upgrade widens build.credentialref");
 
         // A second run is what every later deployment does; it must change nothing.
         run(upgraded, CURRENT_SCHEMA);
@@ -106,6 +114,14 @@ class SchemaUpgradeTest {
         assertTrue(
             columnExists(upgraded, "notificationdelivery", "commentid"),
             "notificationdelivery.commentid survives a second run");
+        assertEquals(
+            512,
+            columnLength(upgraded, "project", "credentialref"),
+            "project.credentialref stays widened after a second run");
+        assertEquals(
+            512,
+            columnLength(upgraded, "build", "credentialref"),
+            "build.credentialref stays widened after a second run");
       }
     } finally {
       try (Connection server = connectTo("postgres");
@@ -155,6 +171,21 @@ class SchemaUpgradeTest {
       throws SQLException {
     String sql =
         "select count(*) from information_schema.columns"
+            + " where table_schema = 'public' and table_name = ? and column_name = ?";
+    try (var statement = connection.prepareStatement(sql)) {
+      statement.setString(1, table);
+      statement.setString(2, column);
+      try (ResultSet rows = statement.executeQuery()) {
+        rows.next();
+        return rows.getInt(1);
+      }
+    }
+  }
+
+  private static int columnLength(Connection connection, String table, String column)
+      throws SQLException {
+    String sql =
+        "select character_maximum_length from information_schema.columns"
             + " where table_schema = 'public' and table_name = ? and column_name = ?";
     try (var statement = connection.prepareStatement(sql)) {
       statement.setString(1, table);
