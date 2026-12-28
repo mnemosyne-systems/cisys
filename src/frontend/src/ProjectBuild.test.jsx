@@ -8,6 +8,7 @@
 
 import React from "react";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -55,6 +56,48 @@ function renderBuild({ shown = build, rerun } = {}) {
   );
   return { load, onOpenBuild };
 }
+
+it("displays slow build responses and stops polling after completion", async () => {
+  vi.useFakeTimers();
+  const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+  try {
+    const delayedBuild = (status) => () =>
+      new Promise((resolve) => {
+        setTimeout(() => resolve({ ...build, status }), 6000);
+      });
+    const loadDetail = vi
+      .fn()
+      .mockImplementationOnce(delayedBuild("RUNNING"))
+      .mockImplementationOnce(delayedBuild("PASSED"));
+    const load = (path) =>
+      path === "/project-pages/demo/builds/42"
+        ? loadDetail()
+        : Promise.resolve([]);
+    const { unmount } = render(
+      <ProjectBuild
+        name="demo"
+        branch="main"
+        buildId={42}
+        load={load}
+        onBack={() => {}}
+        onNotFound={() => {}}
+      />,
+    );
+
+    await act(() => vi.advanceTimersByTimeAsync(6000));
+    expect(screen.getByRole("img", { name: "Build Running" })).toBeTruthy();
+    expect(loadDetail).toHaveBeenCalledTimes(1);
+
+    await act(() => vi.advanceTimersByTimeAsync(10000));
+    expect(screen.getByRole("img", { name: "Build Passed" })).toBeTruthy();
+    await act(() => vi.advanceTimersByTimeAsync(10000));
+    expect(loadDetail).toHaveBeenCalledTimes(2);
+    unmount();
+  } finally {
+    hidden.mockRestore();
+    vi.useRealTimers();
+  }
+});
 
 describe("ProjectBuild re-run", () => {
   it("queues the build again and opens the new one", async () => {

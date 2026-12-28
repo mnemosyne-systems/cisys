@@ -98,23 +98,32 @@ export default function ProjectBuild({
   const [cancelling, setCancelling] = useState(false);
   const [rerunning, setRerunning] = useState(false);
   const requestRef = useRef(0);
+  const requestPending = useRef(false);
 
-  const loadBuild = useCallback(async () => {
-    const request = ++requestRef.current;
-    try {
-      const data = await load(
-        `/project-pages/${encodeURIComponent(name)}/builds/${buildId}`,
-      );
-      // A slow, older response must not overwrite or 404-redirect a newly opened build.
-      if (request !== requestRef.current) return;
-      setBuild(data);
-      setError("");
-    } catch (e) {
-      if (request !== requestRef.current) return;
-      if (e.status === 404) onNotFound();
-      else setError(e.message || "Unable to load the build.");
-    }
-  }, [load, name, buildId, onNotFound]);
+  const loadBuild = useCallback(
+    async (supersede = false) => {
+      // A poll waits for the current response. A refresh after a build action can replace it.
+      if (requestPending.current && !supersede) return;
+      requestPending.current = true;
+      const request = ++requestRef.current;
+      try {
+        const data = await load(
+          `/project-pages/${encodeURIComponent(name)}/builds/${buildId}`,
+        );
+        // A slow, older response must not overwrite or 404-redirect a newly opened build.
+        if (request !== requestRef.current) return;
+        setBuild(data);
+        setError("");
+      } catch (e) {
+        if (request !== requestRef.current) return;
+        if (e.status === 404) onNotFound();
+        else setError(e.message || "Unable to load the build.");
+      } finally {
+        if (request === requestRef.current) requestPending.current = false;
+      }
+    },
+    [load, name, buildId, onNotFound],
+  );
 
   async function togglePin() {
     setPinning(true);
@@ -123,7 +132,7 @@ export default function ProjectBuild({
       await load(`/projects/${build.projectId}/builds/${build.id}/pin`, {
         method: build.pinned ? "DELETE" : "PUT",
       });
-      await loadBuild();
+      await loadBuild(true);
     } catch (e) {
       setError(e.message || "Unable to change the pin.");
     } finally {
@@ -138,7 +147,7 @@ export default function ProjectBuild({
       await load(`/projects/${build.projectId}/builds/${build.id}/cancel`, {
         method: "POST",
       });
-      await loadBuild();
+      await loadBuild(true);
     } catch (e) {
       setError(e.message || "Unable to cancel the build.");
     } finally {
@@ -155,7 +164,7 @@ export default function ProjectBuild({
         { method: "POST" },
       );
       if (onOpenBuild) onOpenBuild(name, queued.branch, queued.id);
-      else await loadBuild();
+      else await loadBuild(true);
     } catch (e) {
       setError(e.message || "Unable to run the build again.");
     } finally {
@@ -182,6 +191,7 @@ export default function ProjectBuild({
     document.addEventListener("visibilitychange", onVisibility);
     return () => {
       requestRef.current += 1;
+      requestPending.current = false;
       clearTimeout(initial);
       clearInterval(timer);
       document.removeEventListener("visibilitychange", onVisibility);
