@@ -64,16 +64,17 @@ export default function BuildArtifacts({ name, buildId, status, load }) {
       a.click();
       setTimeout(() => URL.revokeObjectURL(url), 10000);
     } catch (e) {
-      setState((s) => ({ ...s, error: e.message }));
+      setState((s) =>
+        s.base === base
+          ? { ...s, error: e.message || "Unable to download the artifact." }
+          : s,
+      );
     }
   }
 
-  if (error) {
-    return <p role="alert">{error}</p>;
-  }
   const files = artifacts?.files || [];
   if (files.length === 0) {
-    return null;
+    return error ? <p role="alert">{error}</p> : null;
   }
   return (
     <Card className="project-card">
@@ -90,6 +91,7 @@ export default function BuildArtifacts({ name, buildId, status, load }) {
         </Button>
       </CardHeader>
       <CardContent>
+        {error && <p role="alert">{error}</p>}
         <ul className="build-artifacts">
           {files.map((f) => (
             <li key={f.id} className="flex items-center justify-between gap-2">

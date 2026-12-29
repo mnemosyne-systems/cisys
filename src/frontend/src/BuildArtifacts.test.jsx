@@ -98,6 +98,31 @@ describe("BuildArtifacts", () => {
     click.mockRestore();
   });
 
+  it("keeps downloads available after a download fails", async () => {
+    const load = vi
+      .fn()
+      .mockResolvedValueOnce(LIST)
+      .mockRejectedValueOnce(new Error("Download failed"))
+      .mockRejectedValueOnce(new Error("Download still unavailable"));
+    render(<BuildArtifacts name="p" buildId={1} load={load} />);
+
+    const label = "Download target/app.jar";
+    fireEvent.click(await screen.findByLabelText(label));
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "Download failed",
+    );
+    expect(screen.getByText("target/app.jar")).toBeTruthy();
+    expect(screen.getByLabelText("Download all")).toBeTruthy();
+
+    fireEvent.click(screen.getByLabelText(label));
+    expect(await screen.findByText("Download still unavailable")).toBeTruthy();
+    expect(load).toHaveBeenNthCalledWith(
+      3,
+      "/project-pages/p/builds/1/artifacts/7",
+      expect.objectContaining({ raw: true }),
+    );
+  });
+
   it("clears previous artifacts and errors when switching builds", async () => {
     const load = vi.fn((path) => {
       if (path === "/project-pages/p/builds/1/artifacts") {
