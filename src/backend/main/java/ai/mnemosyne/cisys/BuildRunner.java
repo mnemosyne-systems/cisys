@@ -906,92 +906,90 @@ public class BuildRunner {
 
   void execute(Build b) {
     long id = b.id;
-    boolean pullRequest = b.trigger == Build.Trigger.PULL_REQUEST;
-    Path localMirror = mirrorFor(b);
     Running handle = new Running();
     running.put(id, handle);
-    BuildJob job =
-        new BuildJob(
-            id,
-            b.repositoryUrl,
-            b.branch,
-            b.revision,
-            localMirror,
-            pullRequest,
-            null,
-            () -> {
-              Project project =
-                  QuarkusTransaction.requiringNew()
-                      .call(() -> Project.<Project>findById(b.projectId));
-              return tokenFor(b, project);
-            });
-    BuildPolicy policy =
-        new BuildPolicy(
-            () ->
-                QuarkusTransaction.requiringNew()
-                    .call(() ->
-                        new int[] {
-                          maxCheckoutMib(),
-                          maxCheckoutFiles(),
-                          maxMemoryMib(),
-                          maxCpus(),
-                          maxPids(),
-                          timeoutMinutes()
-                        }),
-            () -> logMaxBytes,
-            () -> QuarkusTransaction.requiringNew().call(NetworkHost::allowlist),
-            () ->
-                QuarkusTransaction.requiringNew()
-                    .call(() -> {
-                      Set<String> names = new HashSet<>();
-                      AllowedImage.<AllowedImage>listAll().forEach(i -> names.add(i.name));
-                      return names;
-                    }));
-    BuildExecution ctx =
-        new BuildExecution(
-            policy,
-            logs::open,
-            new Progress(id),
-            new Cancellation(id, handle),
-            (workspace, token, cancelled) ->
-                prepareWorkspace(
-                    workspace,
-                    job.url(),
-                    job.branch(),
-                    token,
-                    job.expectedRevision(),
-                    job.localMirror(),
-                    policy.checkoutMib(),
-                    policy.checkoutFiles(),
-                    cancelled,
-                    job.requireLocalMirror()),
-            cacheFor(b.projectId),
-            names -> secrets(b.projectId, names),
-            (workflow, checkout, log) ->
-                runReports(id, workflow, checkout, b.trigger == Build.Trigger.PULL_REQUEST, log),
-            (workflow, artifactDir, log) -> collectArtifacts(id, workflow, artifactDir, log),
-            (dir, allowlist, log) -> network(dir, allowlist, log),
-            BuildRunner::running);
-    BuildOutcome outcome;
     try {
-      outcome = new LocalBuildExecutor(runtimeInstance()).execute(job, ctx);
+      boolean pullRequest = b.trigger == Build.Trigger.PULL_REQUEST;
+      Path localMirror = mirrorFor(b);
+      BuildJob job =
+          new BuildJob(
+              id,
+              b.repositoryUrl,
+              b.branch,
+              b.revision,
+              localMirror,
+              pullRequest,
+              null,
+              () -> {
+                Project project =
+                    QuarkusTransaction.requiringNew()
+                        .call(() -> Project.<Project>findById(b.projectId));
+                return tokenFor(b, project);
+              });
+      BuildPolicy policy =
+          new BuildPolicy(
+              () ->
+                  QuarkusTransaction.requiringNew()
+                      .call(() ->
+                          new int[] {
+                            maxCheckoutMib(),
+                            maxCheckoutFiles(),
+                            maxMemoryMib(),
+                            maxCpus(),
+                            maxPids(),
+                            timeoutMinutes()
+                          }),
+              () -> logMaxBytes,
+              () -> QuarkusTransaction.requiringNew().call(NetworkHost::allowlist),
+              () ->
+                  QuarkusTransaction.requiringNew()
+                      .call(() -> {
+                        Set<String> names = new HashSet<>();
+                        AllowedImage.<AllowedImage>listAll().forEach(i -> names.add(i.name));
+                        return names;
+                      }));
+      BuildExecution ctx =
+          new BuildExecution(
+              policy,
+              logs::open,
+              new Progress(id),
+              new Cancellation(id, handle),
+              (workspace, token, cancelled) ->
+                  prepareWorkspace(
+                      workspace,
+                      job.url(),
+                      job.branch(),
+                      token,
+                      job.expectedRevision(),
+                      job.localMirror(),
+                      policy.checkoutMib(),
+                      policy.checkoutFiles(),
+                      cancelled,
+                      job.requireLocalMirror()),
+              cacheFor(b.projectId),
+              names -> secrets(b.projectId, names),
+              (workflow, checkout, log) ->
+                  runReports(id, workflow, checkout, b.trigger == Build.Trigger.PULL_REQUEST, log),
+              (workflow, artifactDir, log) -> collectArtifacts(id, workflow, artifactDir, log),
+              (dir, allowlist, log) -> network(dir, allowlist, log),
+              BuildRunner::running);
+      BuildOutcome outcome = new LocalBuildExecutor(runtimeInstance()).execute(job, ctx);
+      complete(
+          new Completion(
+              id,
+              Build.Status.valueOf(outcome.status().name()),
+              outcome.revision(),
+              outcome.exitCode(),
+              outcome.imageDigest(),
+              outcome.logTruncated(),
+              outcome.finishedAt()));
     } catch (RuntimeException e) {
       // The executor catches everything; this is only a guard so a build can never stay RUNNING.
       Log.errorf(e, "Build %d failed outside the executor", id);
       running.remove(id, handle);
       complete(
           new Completion(id, Build.Status.FAILED, b.revision, null, null, true, Instant.now()));
-      return;
     }
-    complete(
-        new Completion(
-            id,
-            Build.Status.valueOf(outcome.status().name()),
-            outcome.revision(),
-            outcome.exitCode(),
-            outcome.imageDigest(),
-            outcome.logTruncated(),
-            outcome.finishedAt()));
   }
 
   /** Writes the fields a running build shows before it finishes. */

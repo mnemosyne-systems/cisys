@@ -813,4 +813,56 @@ class BuildQueueTest {
         restarted.submit(project, "owner", "https://github.com/example/original.git", request)
             .number);
   }
+
+  @Test
+  void mirrorFailureMarksBuildFailedAndUnblocksQueue() throws Exception {
+    Build first = submit(), second = submit();
+    CountDownLatch firstDone = new CountDownLatch(1), secondDone = new CountDownLatch(1);
+    BuildRunner worker =
+        new BuildRunner() {
+          @Override
+          void execute(Build b) {
+            if (b.id.equals(first.id)) {
+              try {
+                super.execute(b);
+              } finally {
+                firstDone.countDown();
+              }
+              return;
+            }
+            complete(
+                new Completion(
+                    b.id,
+                    Build.Status.PASSED,
+                    "revision",
+                    0,
+                    null,
+                    false,
+                    java.time.Instant.now()));
+            secondDone.countDown();
+          }
+
+          @Override
+          Path mirrorFor(Build b) {
+            throw new IllegalStateException("database unavailable");
+          }
+        };
+    worker.logs = logs;
+    worker.concurrency = 1;
+    worker.queueLimit = 100;
+    worker.recover(null);
+    try {
+      worker.dispatch();
+      assertTrue(firstDone.await(10, TimeUnit.SECONDS));
+      Build failed = read(first.id);
+      assertEquals(Build.Status.FAILED, failed.status);
+      assertNotNull(failed.finishedAt);
+
+      worker.dispatch();
+      assertTrue(secondDone.await(10, TimeUnit.SECONDS));
+      assertEquals(Build.Status.PASSED, read(second.id).status);
+    } finally {
+      worker.stop();
+    }
+  }
 }
