@@ -203,6 +203,14 @@ export default function AdminHomePage({
             key={tile.key}
             href={tile.href}
             onClick={(event) => {
+              if (
+                event.button !== 0 ||
+                event.ctrlKey ||
+                event.metaKey ||
+                event.shiftKey ||
+                event.altKey
+              )
+                return;
               event.preventDefault();
               tile.open();
             }}

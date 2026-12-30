@@ -109,6 +109,18 @@ describe("AdminHomePage", () => {
     expect(onOpenArticles).toHaveBeenCalled();
   });
 
+  it.each([{ ctrlKey: true }, { metaKey: true }])(
+    "lets the browser handle a modified activation (%j)",
+    async (modifier) => {
+      const onGo = vi.fn();
+      renderPage(undefined, { onGo });
+      const queue = await screen.findByRole("link", { name: /^Queue/ });
+
+      expect(fireEvent.click(queue, modifier)).toBe(true);
+      expect(onGo).not.toHaveBeenCalled();
+    },
+  );
+
   it("still links every area when the figures cannot be loaded", async () => {
     renderPage(vi.fn().mockRejectedValue(new Error("Request failed")));
     expect((await screen.findByRole("alert")).textContent).toBe(
