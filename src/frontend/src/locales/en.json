@@ -390,6 +390,10 @@
     "buildLocationHelp": "Remote builds wait for an enrolled builder. Pull request builds always run locally, and existing builds keep the location they started with.",
     "remoteWithBuilder": "remote · {{builder}}",
     "remoteWaiting": "remote · waiting for a builder",
-    "remoteLabel": "remote"
+    "remoteLabel": "remote",
+    "jobsTitle": "Jobs",
+    "jobNeeds": "needs {{needs}}",
+    "jobTimeout": "timeout {{minutes}}m",
+    "jobLoadError": "Unable to load the build jobs."
   }
 }

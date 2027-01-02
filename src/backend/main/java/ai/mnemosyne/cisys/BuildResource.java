@@ -164,6 +164,41 @@ public class BuildResource {
     return LogResponses.stream(logs, buildId, size, range);
   }
 
+  /** The build's jobs in topological execution order. */
+  @GET
+  @Path("/{buildId}/jobs")
+  public List<BuildJobExecution.View> jobs(
+      @PathParam("projectId") Long id, @PathParam("buildId") Long buildId) {
+    detail(id, buildId);
+    return BuildJobExecution.of(buildId).stream().map(BuildJobExecution::toView).toList();
+  }
+
+  /** Streams an individual job's log. */
+  @GET
+  @Path("/{buildId}/jobs/{jobId}/log")
+  @Produces("text/plain; charset=UTF-8")
+  public Response jobLog(
+      @PathParam("projectId") Long id,
+      @PathParam("buildId") Long buildId,
+      @PathParam("jobId") Long jobId,
+      @QueryParam("offset") Long offset,
+      @QueryParam("limit") Long limit,
+      @QueryParam("tail") Long tail) {
+    detail(id, buildId);
+    BuildJobExecution job = BuildJobExecution.findById(jobId);
+    if (job == null || !buildId.equals(job.buildId)) {
+      throw new NotFoundException();
+    }
+    long size = logs.sizeJob(jobId);
+    BuildLogs.Range range;
+    try {
+      range = BuildLogs.range(size, offset, limit, tail, -1);
+    } catch (IllegalArgumentException e) {
+      throw new BadRequestException(e.getMessage());
+    }
+    return LogResponses.streamJob(logs, jobId, size, range);
+  }
+
   /** Pins a build so retention cleanup keeps it. */
   @PUT
   @Path("/{buildId}/pin")

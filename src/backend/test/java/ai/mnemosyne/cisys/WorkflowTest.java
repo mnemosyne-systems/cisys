@@ -329,6 +329,91 @@ class WorkflowTest {
   }
 
   @Test
+  void validatesPerJobTimeoutAndBuildsSharedPrepareAndIsolatedJobContainerfiles() {
+    Workflow w =
+        Workflow.parse(
+            """
+            name: isolated
+            container: alpine:3.23
+            environment:
+              - name: GLOBAL
+                value: yes
+            dependencies:
+              - name: JSON processor
+                value: jq
+            jobs:
+              - job: Build
+                timeout: 15
+                steps:
+                  - name: Compile
+                    run: make
+              - job: Test
+                needs: [Build]
+                timeout: 5
+                steps:
+                  - name: Verify
+                    run: make test
+            """);
+    assertEquals(15, w.orderedJobs().get(0).timeout());
+    assertEquals(5, w.orderedJobs().get(1).timeout());
+
+    String prepare = w.sharedPrepareContainerfile("0".repeat(64), false, true, "my-project");
+    assertTrue(prepare.contains("COPY --chown=65534:65534 workspace /workspace"), prepare);
+    assertTrue(prepare.contains("COPY --chown=65534:65534 cache /tmp/.cisys/my-project"), prepare);
+    assertFalse(prepare.contains("==> Job:"), prepare);
+
+    String job0 =
+        w.jobContainerfile(
+            "cisys-build-1-prepare",
+            w.orderedJobs().get(0),
+            false,
+            Workflow.WAIT_SECONDS,
+            true,
+            "my-project",
+            java.util.Set.of(),
+            false);
+    assertTrue(job0.startsWith("FROM cisys-build-1-prepare\n"), job0);
+    assertTrue(job0.contains("==> Job: Build"), job0);
+    assertFalse(job0.contains("==> Job: Test"), job0);
+    assertFalse(job0.contains("COPY --chown="), job0);
+    assertFalse(job0.contains("/cisys-cache/project"), job0);
+
+    String job1 =
+        w.jobContainerfile(
+            "cisys-build-1-prepare",
+            w.orderedJobs().get(1),
+            false,
+            Workflow.WAIT_SECONDS,
+            true,
+            "my-project",
+            java.util.Set.of(),
+            true);
+    assertTrue(job1.contains("==> Job: Test"), job1);
+    assertFalse(job1.contains("==> Job: Build"), job1);
+    assertTrue(job1.contains("/cisys-cache/project"), job1);
+
+    for (String badTimeout :
+        List.of("timeout: 0", "timeout: -1", "timeout: 1441", "timeout: fast")) {
+      assertThrows(
+          Workflow.InvalidWorkflowException.class,
+          () ->
+              Workflow.parse(
+                  """
+                  name: bad-timeout
+                  container: alpine:3.23
+                  jobs:
+                    - job: Build
+                      %s
+                      steps:
+                        - name: Run
+                          run: true
+                  """
+                      .formatted(badTimeout)),
+          badTimeout);
+    }
+  }
+
+  @Test
   void parsesRepositoryWorkflow() throws Exception {
     assertNotNull(Workflow.load(Path.of(".")));
   }

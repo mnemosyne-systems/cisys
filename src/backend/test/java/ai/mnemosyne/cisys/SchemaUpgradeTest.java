@@ -91,6 +91,10 @@ class SchemaUpgradeTest {
         assertTrue(
             indexExists(upgraded, "build_running_location"),
             "the upgrade adds the running-location index");
+        assertTrue(tableExists(upgraded, "buildjob"), "the upgrade adds buildjob");
+        assertTrue(
+            indexExists(upgraded, "buildjob_build_position"),
+            "the upgrade adds buildjob_build_position");
 
         // A second run is what every later deployment does; it must change nothing.
         run(upgraded, CURRENT_SCHEMA);
@@ -115,6 +119,10 @@ class SchemaUpgradeTest {
         assertTrue(
             indexExists(upgraded, "build_running_location"),
             "the running-location index survives a second run");
+        assertTrue(tableExists(upgraded, "buildjob"), "buildjob survives a second run");
+        assertTrue(
+            indexExists(upgraded, "buildjob_build_position"),
+            "buildjob_build_position survives a second run");
       }
     } finally {
       try (Connection server = connectTo("postgres");

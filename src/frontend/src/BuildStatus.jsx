@@ -23,6 +23,7 @@ const LABELS = {
   RUNNING: "Running",
   QUEUED: "Queued",
   CANCELLED: "Cancelled",
+  SKIPPED: "Skipped",
 };
 
 /** Another build of the same commit on the same branch got the opposite result. */

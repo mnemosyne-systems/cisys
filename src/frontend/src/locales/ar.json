@@ -430,6 +430,10 @@
     "buildLocationHelp": "تنتظر عمليات البناء البعيدة بانيًا مسجّلًا. تعمل عمليات بناء طلبات الدمج محليًا دائمًا، وتحتفظ عمليات البناء الحالية بالموقع الذي بدأت به.",
     "remoteWithBuilder": "بعيد · {{builder}}",
     "remoteWaiting": "بعيد · بانتظار باني",
-    "remoteLabel": "بعيد"
+    "remoteLabel": "بعيد",
+    "jobsTitle": "المهام",
+    "jobNeeds": "يعتمد على {{needs}}",
+    "jobTimeout": "مهلة {{minutes}} دقيقة",
+    "jobLoadError": "تعذّر تحميل مهام البناء."
   }
 }

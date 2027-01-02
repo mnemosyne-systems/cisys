@@ -183,19 +183,29 @@ public class BuildLogs {
 
   /** Opens the build's log for appending, creating it on first use. */
   public Writer open(long buildId) {
+    return openForTable("build", buildId);
+  }
+
+  /** Opens an individual job's log for appending, creating it on first use. */
+  public Writer openJob(long jobId) {
+    return openForTable("buildjob", jobId);
+  }
+
+  private Writer openForTable(String table, long id) {
+    String sqlSelect = selectSql(table, true);
+    String sqlUpdate = updateSql(table);
     long oid =
         QuarkusTransaction.requiringNew()
             .call(() -> {
               try (Connection c = dataSource.getConnection()) {
-                Long existing = logOid(c, buildId, true);
+                Long existing = logOid(c, sqlSelect, id);
                 if (existing != null) {
                   return existing;
                 }
                 long created = largeObjects(c).createLO(LargeObjectManager.READWRITE);
-                try (PreparedStatement s =
-                    c.prepareStatement("update build set logoid = cast(? as oid) where id = ?")) {
+                try (PreparedStatement s = c.prepareStatement(sqlUpdate)) {
                   s.setLong(1, created);
-                  s.setLong(2, buildId);
+                  s.setLong(2, id);
                   s.executeUpdate();
                 }
                 return created;
@@ -206,9 +216,18 @@ public class BuildLogs {
 
   /** Returns the storage failure, or null. */
   public Throwable appendLine(long buildId, String text) {
+    return appendLineForTable("build", buildId, text);
+  }
+
+  /** Appends a line to an individual job's log. Returns the storage failure, or null. */
+  public Throwable appendJobLine(long jobId, String text) {
+    return appendLineForTable("buildjob", jobId, text);
+  }
+
+  private Throwable appendLineForTable(String table, long id, String text) {
     Writer w;
     try {
-      w = open(buildId);
+      w = openForTable(table, id);
     } catch (RuntimeException e) {
       return e;
     }
@@ -227,13 +246,24 @@ public class BuildLogs {
    * means no limit. Used by the log endpoints to support partial and tail reads.
    */
   public void streamTo(long buildId, OutputStream out, long offset, long limit) throws IOException {
+    streamTableTo("build", buildId, out, offset, limit);
+  }
+
+  /** Streams an individual job's stored bytes from {@code offset}, at most {@code limit} bytes. */
+  public void streamJobTo(long jobId, OutputStream out, long offset, long limit)
+      throws IOException {
+    streamTableTo("buildjob", jobId, out, offset, limit);
+  }
+
+  private void streamTableTo(String table, long id, OutputStream out, long offset, long limit)
+      throws IOException {
     if (offset < 0) {
       throw new IllegalArgumentException("offset must not be negative");
     }
     if (limit == 0) {
       return;
     }
-    Long oid = logOid(buildId);
+    Long oid = logOid(table, id);
     if (oid == null) {
       return;
     }
@@ -253,7 +283,16 @@ public class BuildLogs {
 
   /** Total number of bytes stored for a build, or zero when it has no log yet. */
   public long size(long buildId) {
-    Long oid = logOid(buildId);
+    return sizeForTable("build", buildId);
+  }
+
+  /** Total number of bytes stored for an individual job, or zero when it has no log yet. */
+  public long sizeJob(long jobId) {
+    return sizeForTable("buildjob", jobId);
+  }
+
+  private long sizeForTable(String table, long id) {
+    Long oid = logOid(table, id);
     if (oid == null) {
       return 0;
     }
@@ -306,8 +345,17 @@ public class BuildLogs {
 
   /** For tests. */
   String readAll(long buildId) {
+    return readAllForTable("build", buildId);
+  }
+
+  /** For tests. */
+  String readAllJob(long jobId) {
+    return readAllForTable("buildjob", jobId);
+  }
+
+  private String readAllForTable(String table, long id) {
     try (ByteArrayOutputStream all = new ByteArrayOutputStream()) {
-      streamTo(buildId, all);
+      streamTableTo(table, id, all, 0, -1);
       return all.toString(StandardCharsets.UTF_8);
     } catch (IOException e) {
       throw new IllegalStateException(e);
@@ -315,21 +363,42 @@ public class BuildLogs {
   }
 
   Long logOid(long buildId) {
+    return logOid("build", buildId);
+  }
+
+  private Long logOid(String table, long id) {
+    String sql = selectSql(table, false);
     return QuarkusTransaction.requiringNew()
         .call(() -> {
           try (Connection c = dataSource.getConnection()) {
-            return logOid(c, buildId, false);
+            return logOid(c, sql, id);
           }
         });
   }
 
-  private static Long logOid(Connection c, long buildId, boolean lock) throws SQLException {
-    try (PreparedStatement s =
-        c.prepareStatement("select logoid from build where id = ?" + (lock ? " for update" : ""))) {
-      s.setLong(1, buildId);
+  private static String selectSql(String table, boolean lock) {
+    String suffix = lock ? " for update" : "";
+    return switch (table) {
+      case "build" -> "select logoid from build where id = ?" + suffix;
+      case "buildjob" -> "select logoid from buildjob where id = ?" + suffix;
+      default -> throw new IllegalArgumentException("Unsupported log table: " + table);
+    };
+  }
+
+  private static String updateSql(String table) {
+    return switch (table) {
+      case "build" -> "update build set logoid = cast(? as oid) where id = ?";
+      case "buildjob" -> "update buildjob set logoid = cast(? as oid) where id = ?";
+      default -> throw new IllegalArgumentException("Unsupported log table: " + table);
+    };
+  }
+
+  private static Long logOid(Connection c, String sql, long id) throws SQLException {
+    try (PreparedStatement s = c.prepareStatement(sql)) {
+      s.setLong(1, id);
       try (ResultSet r = s.executeQuery()) {
         if (!r.next()) {
-          throw new IllegalArgumentException("No build " + buildId);
+          throw new IllegalArgumentException("No log row " + id);
         }
         long oid = r.getLong(1);
         return r.wasNull() ? null : oid;

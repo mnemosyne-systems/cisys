@@ -12,6 +12,8 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -52,7 +54,13 @@ final class LocalBuildExecutor {
     BuildLog log = null;
     EgressProxy proxy = null;
     String baseTag = null, slice = null;
-    BuildRuntime.StepImages prepareImages = null, stepImages = null;
+    BuildRuntime.StepImages prepareImages = null;
+    List<BuildRuntime.StepImages> jobStepImages = new ArrayList<>();
+    List<String> jobTags = new ArrayList<>();
+    int plannedCount = 0;
+    int nextJobIndex = 0;
+    boolean activeJobStarted = false;
+    BuildLog activeJobLog = null;
     try {
       log = ctx.logs().open(id);
       BuildPolicy policy = ctx.policy();
@@ -126,24 +134,31 @@ final class LocalBuildExecutor {
       // Podman builds from a tag of the base image for this build only, as the builder names its
       // working containers after the image; so the build's containers can be found and removed.
       boolean podman = runtime.podman();
-      String containerfile =
+      List<Workflow.Job> orderedJobs = workflow.orderedJobs();
+      plannedCount = orderedJobs.size();
+      List<BuildExecution.PlannedJob> plannedJobs = new ArrayList<>(plannedCount);
+      for (int i = 0; i < plannedCount; i++) {
+        Workflow.Job wfJob = orderedJobs.get(i);
+        plannedJobs.add(
+            new BuildExecution.PlannedJob(i, wfJob.job(), wfJob.needs(), wfJob.timeout()));
+      }
+      ctx.jobs().planned(plannedJobs);
+
+      String baseOrId = podman ? BuildRuntime.baseTag(id) : from.id();
+      String prepareContainerfile =
+          workflow.sharedPrepareContainerfile(baseOrId, !allowlist.isEmpty(), podman, cache);
+      String prepareHeader =
           podman
               ? "# "
-                  + BuildRuntime.baseTag(id)
+                  + baseOrId
                   + " is image "
                   + from.id()
                   + ", tagged for this build\n"
-                  + workflow.containerfile(
-                      BuildRuntime.baseTag(id), !allowlist.isEmpty(), cache, secretValues.keySet())
-              : workflow.containerfile(from.id(), !allowlist.isEmpty(), cache);
-      // Stored before it runs, so the build page shows what ran, also when it failed.
-      String shown =
-          podman
-              ? containerfile
-              : dockerfiles(
-                  workflow.prepareContainerfile(from.id(), !allowlist.isEmpty()),
-                  workflow.stepsContainerfile(prepare, !allowlist.isEmpty(), cache));
-      ctx.progress().dockerfile(shown);
+                  + prepareContainerfile
+              : prepareContainerfile;
+      StringBuilder shownDockerfiles =
+          new StringBuilder("# Dockerfile.prepare\n").append(prepareHeader);
+      ctx.progress().dockerfile(shownDockerfiles.toString());
       log.line(
           "Workflow "
               + workflow.name()
@@ -155,113 +170,220 @@ final class LocalBuildExecutor {
       // Read when the build starts, so a changed setting applies to the next build.
       int timeoutSeconds = policy.timeoutMinutes() * 60;
       long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(timeoutSeconds);
-      BuildRuntime.Streamed result;
-      long outputBytes;
+      long outputBytes = 0;
+      boolean anyTimedOut = false;
       Path artifactDir = null;
+      String lastJobTag = null;
       try (PhaseTimer phase = phase(ctx, BuildExecution.Phase.IMAGE_BUILD)) {
         proxy = ctx.network().start(dir, allowlist, log::line);
         if (podman) {
           runtime.requireSupportedPodman();
-          Path file = Files.writeString(dir.resolve("Dockerfile"), containerfile);
-          baseTag = BuildRuntime.baseTag(id);
+          baseTag = baseOrId;
           runtime.tag(from.id(), baseTag);
-          List<String> build =
-              runtime.buildCommand(file, name, limits(policy), id, job.builderId());
           if (runtime.systemdCgroups()) {
             slice = BuildRuntime.slice(id);
-            build.add("--cgroup-parent=" + slice);
           }
           if (workflow.hasArtifacts()) {
             artifactDir = artifactDirectory(dir);
-            build.add("--volume=" + artifactDir + ":" + Workflow.ARTIFACT_DIR + ":rw,Z");
           }
-          if (proxy != null) {
-            build.add("--volume=" + proxy.directory() + ":" + Workflow.PROXY_DIR + ":ro,Z");
-            // SELinux does not let a container connect to a socket that a host process serves, and
-            // has no boolean for it. Builds with network therefore run without SELinux labels; they
-            // stay rootless, without privileges and without network of their own.
-            build.add("--security-opt=label=disable");
-          }
-          // The values travel in podman's environment, never on its command line.
-          Map<String, String> secretEnvironment = new HashMap<>();
-          for (Map.Entry<String, String> secret : secretValues.entrySet()) {
-            String variable = BuildRunner.SECRET_ENVIRONMENT + secret.getKey();
-            secretEnvironment.put(variable, secret.getValue());
-            build.add("--secret=id=" + secret.getKey() + ",env=" + variable);
-          }
-          build.add(context.toString());
-          header(log, "Dockerfile", containerfile, build);
-          if (ctx.cancellation().isCancelled()) {
-            throw new CancellationException();
-          }
-          result =
-              BuildRuntime.stream(
-                  build,
-                  timeoutSeconds,
-                  log,
-                  policy.logMaxBytes(),
-                  ctx.cancellation()::start,
-                  secretEnvironment);
-          outputBytes = result.totalBytes();
-        } else {
-          // The Docker legacy builder enforces the resource flags, but it has no per-RUN network
-          // flag. Tools and dependencies are installed first with network, then the steps build
-          // from that image with network off. BuildKit ignores the resource flags.
-          Path prepareFile =
-              Files.writeString(
-                  dir.resolve("Dockerfile.prepare"),
-                  workflow.prepareContainerfile(from.id(), !allowlist.isEmpty()));
-          List<String> prepareBuild =
-              runtime.buildCommand(prepareFile, prepare, limits(policy), id, job.builderId());
-          prepareBuild.add(context.toString());
-          header(log, "Dockerfile.prepare", Files.readString(prepareFile), prepareBuild);
-          if (ctx.cancellation().isCancelled()) {
-            throw new CancellationException();
-          }
+        }
+        Path prepareFile =
+            Files.writeString(dir.resolve("Dockerfile.prepare"), prepareContainerfile);
+        List<String> prepareBuild =
+            runtime.buildCommand(prepareFile, prepare, limits(policy), id, job.builderId());
+        if (podman && slice != null) {
+          prepareBuild.add("--cgroup-parent=" + slice);
+        }
+        prepareBuild.add(context.toString());
+        header(log, "Dockerfile.prepare", prepareHeader, prepareBuild);
+        if (ctx.cancellation().isCancelled()) {
+          throw new CancellationException();
+        }
+        BuildRuntime.LogSink prepareSink = log;
+        if (!podman) {
           prepareImages = new BuildRuntime.StepImages(log);
-          BuildRuntime.Streamed prepared =
-              BuildRuntime.stream(
-                  prepareBuild,
-                  BuildRuntime.remainingSeconds(deadline),
-                  prepareImages,
-                  policy.logMaxBytes(),
-                  ctx.cancellation()::start,
-                  BuildRuntime.LEGACY_BUILDER);
-          if (prepared.readerError() != null) {
-            captureError = prepared.readerError();
-          }
-          outputBytes = prepared.totalBytes();
-          if (prepared.timeout() || prepared.code() != 0) {
-            result = prepared;
-          } else {
-            Path file =
-                Files.writeString(
-                    dir.resolve("Dockerfile"),
-                    workflow.stepsContainerfile(prepare, !allowlist.isEmpty(), cache));
-            List<String> build =
-                runtime.buildCommand(file, name, limits(policy), id, job.builderId());
-            build.add("--network=none");
-            build.add(context.toString());
-            header(log, "Dockerfile", Files.readString(file), build);
+          prepareSink = prepareImages;
+        }
+        BuildRuntime.Streamed prepared =
+            BuildRuntime.stream(
+                prepareBuild,
+                remainingTimeout(deadline, timeoutSeconds),
+                prepareSink,
+                policy.logMaxBytes(),
+                ctx.cancellation()::start,
+                podman ? Map.of() : BuildRuntime.LEGACY_BUILDER);
+        if (prepared.readerError() != null) {
+          captureError = prepared.readerError();
+        }
+        outputBytes = prepared.totalBytes();
+        if (ctx.cancellation().isCancelled()) {
+          throw new CancellationException();
+        }
+        if (prepared.timeout()) {
+          anyTimedOut = true;
+          logTimeout(log, policy.timeoutMinutes());
+          markSkipped(ctx, 0, plannedCount);
+          nextJobIndex = plannedCount;
+        } else if (prepared.code() != 0) {
+          exit = prepared.code();
+          status = "FAILED";
+          markSkipped(ctx, 0, plannedCount);
+          nextJobIndex = plannedCount;
+        } else {
+          for (int j = 0; j < plannedCount; j++) {
+            nextJobIndex = j;
             if (ctx.cancellation().isCancelled()) {
               throw new CancellationException();
             }
-            stepImages = new BuildRuntime.StepImages(log);
-            result =
+            Workflow.Job wfJob = orderedJobs.get(j);
+            int remainingBuild = remainingTimeout(deadline, timeoutSeconds);
+            if (timeoutSeconds > 0 && remainingBuild <= 0) {
+              anyTimedOut = true;
+              logTimeout(log, policy.timeoutMinutes());
+              ctx.jobs().started(j, Instant.now());
+              ctx.jobs().finished(j, BuildExecution.JobStatus.FAILED, null, false, Instant.now());
+              markSkipped(ctx, j + 1, plannedCount);
+              nextJobIndex = plannedCount;
+              status = "FAILED";
+              exit = null;
+              break;
+            }
+            boolean jobScopedTimeout =
+                timeoutSeconds > 0
+                    && wfJob.timeout() != null
+                    && wfJob.timeout() * 60 <= remainingBuild;
+            int jobTimeoutSeconds =
+                timeoutSeconds <= 0
+                    ? 0
+                    : (wfJob.timeout() != null
+                        ? Math.min(remainingBuild, wfJob.timeout() * 60)
+                        : remainingBuild);
+            boolean isLast = j == plannedCount - 1;
+            String jobContainerfile =
+                workflow.jobContainerfile(
+                    prepare,
+                    wfJob,
+                    !allowlist.isEmpty(),
+                    Workflow.WAIT_SECONDS,
+                    podman,
+                    cache,
+                    secretValues.keySet(),
+                    isLast && cache != null);
+            String jobTitle = plannedCount == 1 ? "Dockerfile" : "Dockerfile.job-" + j;
+            shownDockerfiles.append("\n# ").append(jobTitle).append('\n').append(jobContainerfile);
+            ctx.progress().dockerfile(shownDockerfiles.toString());
+
+            String jobTag = isLast ? name : name + "-job-" + j;
+            jobTags.add(jobTag);
+            Path file = Files.writeString(dir.resolve(jobTitle), jobContainerfile);
+            List<String> build =
+                runtime.buildCommand(file, jobTag, limits(policy), id, job.builderId());
+            Map<String, String> secretEnvironment = new HashMap<>();
+            if (podman) {
+              if (slice != null) {
+                build.add("--cgroup-parent=" + slice);
+              }
+              if (artifactDir != null) {
+                build.add("--volume=" + artifactDir + ":" + Workflow.ARTIFACT_DIR + ":rw,Z");
+              }
+              if (proxy != null) {
+                build.add("--volume=" + proxy.directory() + ":" + Workflow.PROXY_DIR + ":ro,Z");
+                // SELinux does not let a container connect to a socket that a host process serves,
+                // and has no boolean for it. Builds with network therefore run without SELinux
+                // labels; they stay rootless, without privileges and without network of their own.
+                build.add("--security-opt=label=disable");
+              }
+              // The values travel in podman's environment, never on its command line.
+              for (Map.Entry<String, String> secret : secretValues.entrySet()) {
+                String variable = BuildRunner.SECRET_ENVIRONMENT + secret.getKey();
+                secretEnvironment.put(variable, secret.getValue());
+                build.add("--secret=id=" + secret.getKey() + ",env=" + variable);
+              }
+            } else {
+              build.add("--network=none");
+            }
+            build.add(context.toString());
+
+            activeJobLog = ctx.jobs().openLog(j, wfJob.job());
+            if (activeJobLog != null && !secretValues.isEmpty()) {
+              activeJobLog.mask(secretValues.values());
+            }
+            BuildLog tee = new TeeBuildLog(log, activeJobLog);
+            header(tee, jobTitle, jobContainerfile, build);
+            if (ctx.cancellation().isCancelled()) {
+              throw new CancellationException();
+            }
+            ctx.jobs().started(j, Instant.now());
+            activeJobStarted = true;
+            BuildRuntime.LogSink jobSink = tee;
+            if (!podman) {
+              BuildRuntime.StepImages images = new BuildRuntime.StepImages(tee);
+              jobStepImages.add(images);
+              jobSink = images;
+            }
+            BuildRuntime.Streamed jobResult =
                 BuildRuntime.stream(
                     build,
-                    BuildRuntime.remainingSeconds(deadline),
-                    stepImages,
-                    BuildRuntime.remainingLogBytes(policy.logMaxBytes(), prepared),
+                    jobTimeoutSeconds,
+                    jobSink,
+                    Math.max(0L, policy.logMaxBytes() - outputBytes),
                     ctx.cancellation()::start,
-                    BuildRuntime.LEGACY_BUILDER);
-            outputBytes += result.totalBytes();
+                    podman ? secretEnvironment : BuildRuntime.LEGACY_BUILDER);
+            outputBytes += jobResult.totalBytes();
+            if (jobResult.readerError() != null && captureError == null) {
+              captureError = jobResult.readerError();
+            }
+            if (ctx.cancellation().isCancelled()) {
+              throw new CancellationException();
+            }
+            if (jobResult.timeout()) {
+              anyTimedOut = true;
+              if (jobScopedTimeout) {
+                tee.line(
+                    "Job "
+                        + wfJob.job()
+                        + " timed out after "
+                        + wfJob.timeout()
+                        + (wfJob.timeout() == 1 ? " minute" : " minutes"));
+              } else {
+                logTimeout(tee, policy.timeoutMinutes());
+              }
+              boolean jobTruncated = closeJobLog(activeJobLog);
+              activeJobLog = null;
+              ctx.jobs()
+                  .finished(j, BuildExecution.JobStatus.FAILED, null, jobTruncated, Instant.now());
+              activeJobStarted = false;
+              markSkipped(ctx, j + 1, plannedCount);
+              nextJobIndex = plannedCount;
+              status = "FAILED";
+              exit = null;
+              break;
+            }
+            boolean jobTruncated = closeJobLog(activeJobLog);
+            activeJobLog = null;
+            activeJobStarted = false;
+            int code = jobResult.code();
+            if (code != 0) {
+              ctx.jobs()
+                  .finished(j, BuildExecution.JobStatus.FAILED, code, jobTruncated, Instant.now());
+              markSkipped(ctx, j + 1, plannedCount);
+              nextJobIndex = plannedCount;
+              status = "FAILED";
+              exit = code;
+              break;
+            }
+            ctx.jobs().finished(j, BuildExecution.JobStatus.PASSED, 0, jobTruncated, Instant.now());
+            nextJobIndex = j + 1;
+            if (!isLast) {
+              removeImageQuietly(jobTag);
+            } else {
+              lastJobTag = jobTag;
+              exit = 0;
+              status = "PASSED";
+            }
           }
         }
         log.endOutput();
-        if (result.readerError() != null) {
-          captureError = result.readerError();
-        }
         if (outputBytes > policy.logMaxBytes()) {
           truncated = true;
           log.line(
@@ -275,35 +397,29 @@ final class LocalBuildExecutor {
         if (ctx.cancellation().isCancelled()) {
           throw new CancellationException();
         }
-        if (result.timeout()) {
-          log.line(
-              "Build timed out after "
-                  + policy.timeoutMinutes()
-                  + (policy.timeoutMinutes() == 1 ? " minute" : " minutes")
-                  + "; an admin can change the timeout under Settings > Builds");
-        } else {
-          // The image build stops at the first failing RUN and exits with its exit code.
-          exit = result.code();
-          status = exit == 0 ? "PASSED" : "FAILED";
-          if (exit == 0 && captureError == null && !ctx.cancellation().isCancelled()) {
-            phase.success();
-          }
+        if (!anyTimedOut
+            && exit != null
+            && exit == 0
+            && captureError == null
+            && !ctx.cancellation().isCancelled()) {
+          phase.success();
         }
       }
       if (exit != null
           && exit == 0
           && cache != null
+          && lastJobTag != null
           && !job.requireLocalMirror()
           && !ctx.cancellation().isCancelled()) {
         try (PhaseTimer phase = phase(ctx, BuildExecution.Phase.CACHE_SAVE)) {
-          ctx.cache().save(name, dir, log::line);
+          ctx.cache().save(lastJobTag, dir, log::line);
           if (!ctx.cancellation().isCancelled()) {
             phase.success();
           }
         }
       }
       // A timed-out build was killed, possibly while it wrote the archive.
-      if (!ctx.cancellation().isCancelled() && !result.timeout() && artifactDir != null) {
+      if (!ctx.cancellation().isCancelled() && !anyTimedOut && artifactDir != null) {
         try (PhaseTimer phase = phase(ctx, BuildExecution.Phase.ARTIFACTS_COLLECT)) {
           ctx.artifacts().collect(workflow, artifactDir, log::line);
           if (!ctx.cancellation().isCancelled()) {
@@ -320,6 +436,21 @@ final class LocalBuildExecutor {
         }
       }
     } catch (Exception e) {
+      boolean jobTruncated = closeJobLog(activeJobLog);
+      activeJobLog = null;
+      if (activeJobStarted) {
+        BuildExecution.JobStatus terminal =
+            ctx.cancellation().isCancelled()
+                ? BuildExecution.JobStatus.CANCELLED
+                : BuildExecution.JobStatus.FAILED;
+        ctx.jobs().finished(nextJobIndex, terminal, null, jobTruncated, Instant.now());
+        activeJobStarted = false;
+        nextJobIndex++;
+      }
+      if (nextJobIndex < plannedCount) {
+        markSkipped(ctx, nextJobIndex, plannedCount);
+        nextJobIndex = plannedCount;
+      }
       // A failure caused by the cancellation is not reported as one.
       if (!ctx.cancellation().isCancelled()) {
         if (e instanceof InterruptedException) {
@@ -365,18 +496,15 @@ final class LocalBuildExecutor {
         if (baseTag != null) {
           runtime.removeBase(baseTag, slice, buildProcess);
         }
-        // The image only exists to run the workflow.
-        try {
-          BuildRuntime.command(List.of(runtime.runtime, "rmi", "-f", name), 60, 4096);
-        } catch (Exception ignored) {
+        // The images only exist to run the preparation and isolated jobs.
+        for (int i = jobTags.size() - 1; i >= 0; i--) {
+          removeImageQuietly(jobTags.get(i));
         }
-        // Docker builds prepare tools and dependencies in an intermediate image.
+        removeImageQuietly(prepare);
         if (!runtime.podman()) {
-          try {
-            BuildRuntime.command(List.of(runtime.runtime, "rmi", "-f", prepare), 60, 4096);
-          } catch (Exception ignored) {
+          for (BuildRuntime.StepImages images : jobStepImages) {
+            runtime.removeStepImage(images);
           }
-          runtime.removeStepImage(stepImages);
           runtime.removeStepImage(prepareImages);
         }
         if (proxy != null) {
@@ -433,6 +561,105 @@ final class LocalBuildExecutor {
     }
     return new BuildOutcome(
         BuildOutcome.Status.valueOf(status), revision, exit, digest, truncated, Instant.now());
+  }
+
+  private static int remainingTimeout(long deadlineNanos, int timeoutSeconds) {
+    if (timeoutSeconds <= 0) {
+      return 0;
+    }
+    long seconds = TimeUnit.NANOSECONDS.toSeconds(deadlineNanos - System.nanoTime());
+    return (int) Math.max(0L, seconds);
+  }
+
+  private static void logTimeout(BuildLog log, int timeoutMinutes) {
+    log.line(
+        "Build timed out after "
+            + timeoutMinutes
+            + (timeoutMinutes == 1 ? " minute" : " minutes")
+            + "; an admin can change the timeout under Settings > Builds");
+  }
+
+  private static void markSkipped(BuildExecution ctx, int from, int count) {
+    Instant now = Instant.now();
+    for (int i = from; i < count; i++) {
+      ctx.jobs().finished(i, BuildExecution.JobStatus.SKIPPED, null, false, now);
+    }
+  }
+
+  private static boolean closeJobLog(BuildLog jobLog) {
+    if (jobLog == null) {
+      return false;
+    }
+    try {
+      jobLog.endOutput();
+      jobLog.close();
+      return jobLog.failure() != null;
+    } catch (Throwable ignored) {
+      return true;
+    }
+  }
+
+  private void removeImageQuietly(String image) {
+    try {
+      BuildRuntime.command(List.of(runtime.runtime, "rmi", "-f", image), 60, 4096);
+    } catch (Exception ignored) {
+    }
+  }
+
+  /** Mirrors log output to both the build-level log and the active job's independent log. */
+  private static final class TeeBuildLog implements BuildLog {
+    private final BuildLog primary;
+    private final BuildLog secondary;
+
+    TeeBuildLog(BuildLog primary, BuildLog secondary) {
+      this.primary = primary;
+      this.secondary = secondary;
+    }
+
+    @Override
+    public void append(byte[] bytes, int off, int len) {
+      primary.append(bytes, off, len);
+      if (secondary != null) {
+        secondary.append(bytes, off, len);
+      }
+    }
+
+    @Override
+    public void line(String text) {
+      primary.line(text);
+      if (secondary != null) {
+        secondary.line(text);
+      }
+    }
+
+    @Override
+    public void mask(Collection<String> values) {
+      primary.mask(values);
+      if (secondary != null) {
+        secondary.mask(values);
+      }
+    }
+
+    @Override
+    public void endOutput() {
+      primary.endOutput();
+      if (secondary != null) {
+        secondary.endOutput();
+      }
+    }
+
+    @Override
+    public Throwable failure() {
+      return primary.failure();
+    }
+
+    @Override
+    public void close() {
+      primary.close();
+      if (secondary != null) {
+        secondary.close();
+      }
+    }
   }
 
   private static PhaseTimer phase(BuildExecution ctx, BuildExecution.Phase phase) {

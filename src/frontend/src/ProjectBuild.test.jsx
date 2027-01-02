@@ -277,3 +277,54 @@ describe("ProjectBuild remote details", () => {
     expect(screen.getByText("Local")).toBeTruthy();
   });
 });
+
+describe("ProjectBuild jobs", () => {
+  it("renders jobs with status, needs, timeout, and opens job logs", async () => {
+    const load = vi.fn(async (path) => {
+      if (path.endsWith("/jobs")) {
+        return [
+          {
+            id: 101,
+            position: 0,
+            name: "Build",
+            needs: [],
+            status: "PASSED",
+            exitCode: 0,
+            timeoutMinutes: 10,
+            startedAt: "2027-01-01T00:00:00Z",
+            finishedAt: "2027-01-01T00:00:05Z",
+          },
+          {
+            id: 102,
+            position: 1,
+            name: "Test",
+            needs: ["Build"],
+            status: "SKIPPED",
+            exitCode: null,
+            timeoutMinutes: null,
+          },
+        ];
+      }
+      if (path.endsWith("/reports")) return [];
+      if (path.endsWith("/artifacts")) return { truncated: false, files: [] };
+      return build;
+    });
+    render(
+      <ProjectBuild
+        name="demo"
+        branch="main"
+        buildId={42}
+        load={load}
+        onBack={() => {}}
+        onOpenBuild={() => {}}
+        onNotFound={() => {}}
+      />,
+    );
+    expect(await screen.findByText("Jobs")).toBeTruthy();
+    expect(screen.getByText("Build")).toBeTruthy();
+    expect(screen.getByText("Test")).toBeTruthy();
+    expect(screen.getByText("SKIPPED")).toBeTruthy();
+    expect(screen.getByText("needs Build")).toBeTruthy();
+    expect(screen.getByText("timeout 10m")).toBeTruthy();
+  });
+});
