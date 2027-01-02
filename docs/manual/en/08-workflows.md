@@ -50,6 +50,9 @@ The file must be a regular file, not a symbolic link and not under a linked dire
 | `jobs` | yes | One or more jobs. |
 | `jobs[].job` | yes | The job name, unique in the workflow. |
 | `jobs[].needs` | no | Names of jobs in this workflow that must finish before this job starts. |
+| `jobs[].timeout` | no | Maximum duration for this job, in minutes (1–1440), capped by the build timeout. |
+| `jobs[].workspace` | no | `isolated` (default) or `share`, to pass modified workspace files to jobs that depend on this one. |
+| `jobs[].artifacts` | no | Files to keep from this job (same shape as top-level `artifacts`), shared with dependent jobs and stored on the main node. |
 | `jobs[].environment` | no | Environment variables for this job's steps. |
 | `jobs[].steps` | yes | One or more steps, run in order. |
 | `steps[].name` | yes | The step name. |
@@ -87,6 +90,7 @@ jobs:
 * Every job in the workflow must have a unique `job` name.
 * Each entry in `needs` must name another job defined in `jobs`, with no duplicates, no self-dependencies and no dependency cycles.
 * Jobs run sequentially in dependency order (topological order): every job listed in `needs` runs before the job that depends on it, and ready jobs without remaining dependencies keep their order in the file.
+* A job can set `workspace: share` so regular files it creates or modifies under `/workspace` (excluding `.git`) are copied into downstream jobs that list it in `needs`. Any `artifacts` a job produces (from `jobs[].artifacts` or top-level `artifacts`) are also made available to dependent jobs and stored together on the main node; both features require Podman.
 
 The workflow is checked before anything runs. Unknown or duplicate keys, missing keys, wrong types, invalid `needs` references, dependency cycles and values out of range fail the build. The log names the problem and, where it can, the line. Names are at most 200 characters and the file at most 64 KiB.
 
@@ -248,18 +252,18 @@ artifacts:
 
 ## How a workflow is built
 
-A build turns the workflow into a Containerfile and builds an image from it with Podman (or Docker):
+A build turns the workflow into a shared preparation Containerfile and one isolated Containerfile per job, and builds them with Podman (or Docker):
 
 1. **Read.** The backend fetches the branch and records its commit ID. It reads `.cisys/workflows/ci.yml` and stores the text with the build, then validates it.
 2. **Base.** `container` is looked up among the local images, and the image starts from its ID (see **The container image**). Nothing is pulled.
-   The build log then shows the generated Dockerfile, as it was written, under `==> Dockerfile:` and the command that builds it under `==> Command:`, so a failing step can be read against exactly what ran. With Podman every `RUN` is a quoted heredoc (`RUN <<'CISYS'` … `CISYS`), so the file reads as the shell it runs: the tool installation, the dependencies (passed as `set -- 'name' 'package' …`), the environment file and each step. Nothing in it is expanded by the builder. If a line of a step equals the delimiter, that `RUN` uses `CISYS_1` instead. Docker's legacy builder has no heredocs, so with Docker each `RUN` is in the JSON exec form, and the preparation image's `Dockerfile.prepare` is shown first. Neither contains a secret: the backend clones the branch itself.
-3. **Tools and dependencies.** `git`, `make`, `podman` and `podman-compose` are installed as root if the image lacks them, then the workflow's `dependencies`. This step has network access.
-4. **Checkout.** The checkout from step 1 is copied into `/workspace`, owned by the unprivileged user `65534:65534`, so the image builds exactly the recorded commit, within the checkout limits. A build started by hand is **on the branch being tested**; automatic, scheduled and pull request builds check out the exact commit, with a detached `HEAD`. The checkout keeps its `.git` directory but is shallow, one commit deep, so `git status`, `git log -1` and `git rev-parse HEAD` work and older history is not there. `HOME` is `/tmp`.
-5. **Steps.** The jobs run sequentially in dependency order (and each job's steps run in order) as `65534:65534`, in `/workspace`, **without network** (except through the egress proxy, see **Network for steps**), with the workflow's, the job's and the step's `environment` variables set. The log marks every job and step with `==> Job:` and `==> Step:` lines.
-6. **Result.** The first failing step stops the build. The log shows `==> Step failed:` with the step name and exit code, and the build records that exit code and the status `FAILED`. When every step succeeds, the build is `PASSED`.
-7. **Cleanup.** The last step removes the files the steps wrote under `/workspace`, `/tmp` and `/var/tmp` (`==> Removing the files the steps wrote`), and the images are removed when the build ends. The log, the workflow text, the commit ID and the base image digest are kept.
+   The build log then shows the generated Dockerfiles, as they were written, under `==> Dockerfile.prepare:` and each job's `Dockerfile` heading alongside the command that builds it under `==> Command:`, so a failing step can be read against exactly what ran. With Podman every `RUN` is a quoted heredoc (`RUN <<'CISYS'` … `CISYS`), so the file reads as the shell it runs: the tool installation, the dependencies (passed as `set -- 'name' 'package' …`), the environment file and each step. Nothing in it is expanded by the builder. If a line of a step equals the delimiter, that `RUN` uses `CISYS_1` instead. Docker's legacy builder has no heredocs, so with Docker each `RUN` is in the JSON exec form. Neither contains a secret: the backend clones the branch itself.
+3. **Tools, dependencies and checkout (shared preparation).** `git`, `make`, `podman` and `podman-compose` are installed as root if the image lacks them, then the workflow's `dependencies`. This preparation step has network access, writes `/etc/cisys-environment` and copies the checkout (and project cache, if enabled) into `/workspace` once per build, owned by `65534:65534`.
+4. **Checkout details.** A build started by hand is **on the branch being tested**; automatic, scheduled and pull request builds check out the exact commit, with a detached `HEAD`. The checkout keeps its `.git` directory but is shallow, one commit deep, so `git status`, `git log -1` and `git rev-parse HEAD` work and older history is not there. `HOME` is `/tmp`.
+5. **Isolated jobs.** Each job runs sequentially in dependency order in its own isolated container started from the prepared image, as `65534:65534`, in `/workspace`, **without network** (except through the egress proxy, see **Network for steps**), with the workflow's, the job's and the step's `environment` variables set. Each job records its own status (`QUEUED`, `RUNNING`, `PASSED`, `FAILED`, `CANCELLED`, `SKIPPED`), timeout, exit code and log.
+6. **Result.** If a job fails or times out, subsequent jobs are marked `SKIPPED` and the build stops with status `FAILED` and that job's exit code (none on timeout). When every job succeeds, the build is `PASSED`.
+7. **Cleanup.** Each job's final step removes the files the steps wrote under `/workspace`, `/tmp` and `/var/tmp` (`==> Removing the files the steps wrote`), and the preparation and job images are removed when the build ends. The build and per-job logs, the workflow text, the commit ID and the base image digest are kept.
 
-The whole image build has the build timeout, ten minutes by default. After that it is stopped and reported as timed out. Admins set the timeout under **Settings** → **Builds**; see **Builds**.
+The whole image build has the build timeout, ten minutes by default. Individual jobs can also set a shorter `timeout` in minutes; whichever expires first stops the job. Admins set the build timeout under **Settings** → **Builds**; see **Builds**.
 
 ### Steps and shells
 
@@ -339,7 +343,7 @@ The build page shows the workflow file the build read, under **Workflow**, and t
 ## Limits
 
 * One workflow file per branch, at a fixed path. Builds start from the web UI, from new commits and pull requests (**Settings** → **Builds**), and from a project's schedules; the settings and schedules, not the workflow file, decide when builds run and which branches are watched.
-* All jobs run one after another in dependency order in a single image build. Jobs do not run in parallel and have no separate images.
+* All jobs run one after another in dependency order, each in an isolated container from a shared preparation image. Jobs do not run in parallel yet.
 * Steps reach the network only through the HTTPS proxy, for the hosts an admin allowed, and there are no per-step timeouts or per-step caches. A project can keep one cache directory between builds, at `$HOME/.cisys/<project>`; it is saved only when every step passed, and never by a pull request build. See **Cache** in the **Projects** chapter.
 * Build containers have memory, CPU and process limits, and checkouts have size and file limits; see **Builds**.
 * `dependencies` names one package per entry for the container's distribution; there is no per-distribution choice of package names in a single workflow.

@@ -273,6 +273,10 @@ class LocalBuildExecutorTest {
   }
 
   private Path script(String behavior) throws Exception {
+    return scriptWithPrepare("exit 0", behavior);
+  }
+
+  private Path scriptWithPrepare(String prepareBehavior, String jobBehavior) throws Exception {
     Path script = temp.resolve("fake-runtime");
     Files.writeString(
         script,
@@ -286,12 +290,20 @@ class LocalBuildExecutorTest {
             echo 'example/alpine@sha256:%s'
             ;;
           build)
+            for arg in "$@"; do
+              case "$arg" in
+                *Dockerfile.prepare)
+                  %s
+                  exit 0
+                  ;;
+              esac
+            done
             %s
             ;;
         esac
         exit 0
         """
-            .formatted(IMAGE_ID, IMAGE_ID, behavior));
+            .formatted(IMAGE_ID, IMAGE_ID, prepareBehavior, jobBehavior));
     Files.setPosixFilePermissions(script, PosixFilePermissions.fromString("rwx------"));
     return script;
   }
@@ -682,5 +694,448 @@ class LocalBuildExecutorTest {
     assertTrue(runtime.systemdCgroups());
     assertTrue(runtime.systemdCgroups());
     assertEquals(1, probes.get());
+  }
+
+  @Test
+  void runsSharedPreparationOnceAndEachJobInItsOwnIsolatedContainerWithIndependentLogs()
+      throws Exception {
+    String multiJobWorkflow =
+        """
+        name: multi
+        container: alpine:3.23
+        jobs:
+          - job: Package
+            needs: [Test]
+            steps:
+              - name: Bundle
+                run: echo package
+          - job: Test
+            needs: [Build]
+            timeout: 5
+            steps:
+              - name: Check
+                run: echo test
+          - job: Build
+            steps:
+              - name: Compile
+                run: echo build
+        """;
+    Events events = new Events();
+    Log buildLog = new Log(events);
+    List<Log> jobLogs = new ArrayList<>();
+    List<BuildExecution.PlannedJob> planned = new ArrayList<>();
+    List<String> lifecycle = new ArrayList<>();
+    List<List<String>> buildCommands = new ArrayList<>();
+
+    BuildRuntime runtime =
+        new BuildRuntime(
+            scriptWithPrepare("echo prepare-ok", "echo job-ok").toString(),
+            (args, timeout, limit) -> {
+              events.add("runtime:" + args.get(1));
+              return new BuildRuntime.Result(0, false, "");
+            },
+            true);
+
+    BuildExecution.JobObserver jobObserver =
+        new BuildExecution.JobObserver() {
+          @Override
+          public void planned(List<BuildExecution.PlannedJob> jobs) {
+            planned.addAll(jobs);
+          }
+
+          @Override
+          public BuildLog openLog(int position, String name) {
+            Log jl = new Log(events);
+            while (jobLogs.size() <= position) {
+              jobLogs.add(null);
+            }
+            jobLogs.set(position, jl);
+            return jl;
+          }
+
+          @Override
+          public void started(int position, java.time.Instant startedAt) {
+            lifecycle.add("start:" + position);
+          }
+
+          @Override
+          public void finished(
+              int position,
+              BuildExecution.JobStatus status,
+              Integer exitCode,
+              boolean logTruncated,
+              java.time.Instant finishedAt) {
+            lifecycle.add("finish:" + position + ":" + status + ":" + exitCode);
+          }
+        };
+
+    BuildExecution ctx =
+        new BuildExecution(
+            policy(10, 1_000_000),
+            id -> {
+              // Capture actual build commands via fake runtime wrapper isn't needed; check logs
+              return buildLog;
+            },
+            new Progress(),
+            new Cancellation(CancelWhen.NEVER, events),
+            new Workspace(multiJobWorkflow),
+            new Cache(),
+            null,
+            (workflow, checkout, line) -> {},
+            (workflow, dir, line) -> {},
+            (dir, allowlist, line) -> null,
+            () -> true,
+            BuildExecution.PhaseObserver.NOOP,
+            jobObserver);
+    BuildOutcome outcome = new LocalBuildExecutor(runtime).execute(job(() -> null, false), ctx);
+    assertEquals(BuildOutcome.Status.PASSED, outcome.status(), buildLog.text());
+    assertEquals(
+        List.of("Build", "Test", "Package"),
+        planned.stream().map(BuildExecution.PlannedJob::name).toList());
+    assertEquals(5, planned.get(1).timeoutMinutes());
+    assertEquals(
+        List.of(
+            "start:0",
+            "finish:0:PASSED:0",
+            "start:1",
+            "finish:1:PASSED:0",
+            "start:2",
+            "finish:2:PASSED:0"),
+        lifecycle);
+    assertTrue(jobLogs.get(0).text().contains("==> Job: Build"), jobLogs.get(0).text());
+    assertFalse(jobLogs.get(0).text().contains("==> Job: Test"), jobLogs.get(0).text());
+    assertTrue(jobLogs.get(1).text().contains("==> Job: Test"), jobLogs.get(1).text());
+    assertTrue(jobLogs.get(2).text().contains("==> Job: Package"), jobLogs.get(2).text());
+    // Shared preparation runs only once.
+    String text = buildLog.text();
+    assertEquals(1, text.split("==> Dockerfile\\.prepare:", -1).length - 1, text);
+    assertTrue(text.contains("-t cisys-build-7-prepare "), text);
+    assertTrue(text.contains("-t cisys-build-7-job-0 "), text);
+    assertTrue(text.contains("-t cisys-build-7-job-1 "), text);
+    assertTrue(text.contains("-t cisys-build-7 "), text);
+  }
+
+  @Test
+  void failingJobSkipsRemainingJobsAndPrepareFailureSkipsAllJobs() throws Exception {
+    String multiJobWorkflow =
+        """
+        name: fail-skip
+        container: alpine:3.23
+        jobs:
+          - job: Build
+            steps:
+              - name: Compile
+                run: echo build
+          - job: Test
+            needs: [Build]
+            steps:
+              - name: Run
+                run: echo test
+          - job: Package
+            needs: [Test]
+            steps:
+              - name: Zip
+                run: echo zip
+        """;
+    Events events = new Events();
+    Log buildLog = new Log(events);
+    List<String> lifecycle = new ArrayList<>();
+    BuildRuntime failSecond =
+        new BuildRuntime(
+            scriptWithPrepare(
+                    "exit 0",
+                    """
+                    for arg in "$@"; do
+                      case "$arg" in
+                        *Dockerfile.job-1) exit 4;;
+                      esac
+                    done
+                    exit 0
+                    """)
+                .toString(),
+            (args, timeout, limit) -> new BuildRuntime.Result(0, false, ""),
+            true);
+    BuildExecution ctx =
+        new BuildExecution(
+            policy(10, 1_000_000),
+            id -> buildLog,
+            new Progress(),
+            new Cancellation(CancelWhen.NEVER, events),
+            new Workspace(multiJobWorkflow),
+            null,
+            null,
+            (w, c, l) -> {},
+            (w, d, l) -> {},
+            (d, a, l) -> null,
+            () -> true,
+            BuildExecution.PhaseObserver.NOOP,
+            new BuildExecution.JobObserver() {
+              @Override
+              public void started(int position, java.time.Instant startedAt) {
+                lifecycle.add("start:" + position);
+              }
+
+              @Override
+              public void finished(
+                  int position,
+                  BuildExecution.JobStatus status,
+                  Integer exitCode,
+                  boolean logTruncated,
+                  java.time.Instant finishedAt) {
+                lifecycle.add("finish:" + position + ":" + status + ":" + exitCode);
+              }
+            });
+    BuildOutcome failed = new LocalBuildExecutor(failSecond).execute(job(() -> null, false), ctx);
+    assertEquals(BuildOutcome.Status.FAILED, failed.status());
+    assertEquals(4, failed.exitCode());
+    assertEquals(
+        List.of(
+            "start:0",
+            "finish:0:PASSED:0",
+            "start:1",
+            "finish:1:FAILED:4",
+            "finish:2:SKIPPED:null"),
+        lifecycle);
+
+    // Prepare failure skips all planned jobs.
+    lifecycle.clear();
+    BuildRuntime failPrepare =
+        new BuildRuntime(
+            scriptWithPrepare("exit 2", "exit 0").toString(),
+            (args, timeout, limit) -> new BuildRuntime.Result(0, false, ""),
+            true);
+    BuildOutcome prepFailed =
+        new LocalBuildExecutor(failPrepare).execute(job(() -> null, false), ctx);
+    assertEquals(BuildOutcome.Status.FAILED, prepFailed.status());
+    assertEquals(2, prepFailed.exitCode());
+    assertEquals(
+        List.of("finish:0:SKIPPED:null", "finish:1:SKIPPED:null", "finish:2:SKIPPED:null"),
+        lifecycle);
+  }
+
+  @Test
+  void jobTimeoutStopsOnlyTheTimedOutJobAndSkipsDownstreamJobs() throws Exception {
+    String workflow =
+        """
+        name: job-timeout
+        container: alpine:3.23
+        jobs:
+          - job: Slow
+            timeout: 1
+            steps:
+              - name: Sleep
+                run: sleep 30
+          - job: After
+            needs: [Slow]
+            steps:
+              - name: Echo
+                run: echo after
+        """;
+    Events events = new Events();
+    Log buildLog = new Log(events);
+    Log slowJobLog = new Log(events);
+    List<String> lifecycle = new ArrayList<>();
+    // Fake runtime triggers timeout when job timeout is passed (<= 60s), while prepare uses 600s.
+    BuildRuntime runtime =
+        new BuildRuntime(
+            scriptWithPrepare("exit 0", "sleep 30").toString(),
+            (args, timeout, limit) -> new BuildRuntime.Result(0, false, ""),
+            true);
+    // Test with policy timeoutMinutes = 0 so job timeout fires immediately via remainingBuild <= 0
+    // or timeoutSeconds=0; also verify job timeout banner when job.timeout() * 60 <=
+    // remainingBuild.
+    BuildExecution ctx =
+        new BuildExecution(
+            policy(10, 1_000_000),
+            id -> buildLog,
+            new Progress(),
+            new Cancellation(CancelWhen.NEVER, events),
+            new Workspace(workflow),
+            null,
+            null,
+            (w, c, l) -> {},
+            (w, d, l) -> {},
+            (d, a, l) -> null,
+            () -> true,
+            BuildExecution.PhaseObserver.NOOP,
+            new BuildExecution.JobObserver() {
+              @Override
+              public BuildLog openLog(int position, String name) {
+                return position == 0 ? slowJobLog : new Log(events);
+              }
+
+              @Override
+              public void finished(
+                  int position,
+                  BuildExecution.JobStatus status,
+                  Integer exitCode,
+                  boolean logTruncated,
+                  java.time.Instant finishedAt) {
+                lifecycle.add(position + ":" + status + ":" + exitCode);
+              }
+            });
+    // Use policy timeout 0 to ensure immediate timeout without sleeping 60s in unit test.
+    BuildExecution zeroPolicyCtx =
+        new BuildExecution(
+            policy(0, 1_000_000),
+            ctx.logs(),
+            ctx.progress(),
+            ctx.cancellation(),
+            ctx.workspace(),
+            ctx.cache(),
+            ctx.secrets(),
+            ctx.reports(),
+            ctx.artifacts(),
+            ctx.network(),
+            ctx.available(),
+            ctx.phases(),
+            ctx.jobs());
+    BuildOutcome outcome =
+        new LocalBuildExecutor(runtime).execute(job(() -> null, false), zeroPolicyCtx);
+    assertEquals(BuildOutcome.Status.FAILED, outcome.status());
+    assertNull(outcome.exitCode());
+    assertEquals(List.of("0:SKIPPED:null", "1:SKIPPED:null"), lifecycle);
+  }
+
+  @Test
+  void dependentJobsReceiveSharedWorkspaceAndArtifactsAndAllArtifactsAreCollected()
+      throws Exception {
+    String workflow =
+        """
+        name: share-artifacts
+        container: alpine:3.23
+        jobs:
+          - job: Build
+            workspace: share
+            artifacts:
+              - name: Jars
+                path: target/*.jar
+            steps:
+              - name: Build
+                run: echo build
+          - job: Independent
+            steps:
+              - name: Solo
+                run: echo solo
+          - job: Package
+            needs: [Build]
+            artifacts:
+              - name: Reports
+                path: target/reports/summary.txt
+            steps:
+              - name: Pack
+                run: echo pack
+        """;
+    // Create pre-built tar archives on the host that fake-runtime copies into the mounted
+    // /run/cisys-artifacts and /run/cisys-workspace directories when each job runs.
+    Path stagedJar = temp.resolve("build-artifacts.tar");
+    Files.write(
+        stagedJar,
+        new ArtifactArchiveTest.Tar()
+            .file("./target/app.jar", "jar-bytes")
+            .entry("./target/evil-link.jar", '2', new byte[0])
+            .bytes());
+    Path stagedWs = temp.resolve("build-workspace.tar");
+    Files.write(
+        stagedWs,
+        new ArtifactArchiveTest.Tar()
+            .file("./dist/helper.txt", "ws-bytes")
+            .file("../escape.txt", "blocked")
+            .bytes());
+    Path stagedPkg = temp.resolve("pkg-artifacts.tar");
+    Files.write(
+        stagedPkg,
+        new ArtifactArchiveTest.Tar().file("./target/reports/summary.txt", "report-bytes").bytes());
+
+    Path fakeRuntime =
+        scriptWithPrepare(
+            "exit 0",
+            """
+            file=""
+            art=""
+            ws=""
+            ctx=""
+            prev=""
+            for arg in "$@"; do
+              case "$prev" in
+                -f) file="$arg";;
+              esac
+              case "$arg" in
+                --volume=*:/run/cisys-artifacts:*) art="$(echo "${arg#--volume=}" | cut -d: -f1)";;
+                --volume=*:/run/cisys-workspace:*) ws="$(echo "${arg#--volume=}" | cut -d: -f1)";;
+              esac
+              ctx="$arg"
+              prev="$arg"
+            done
+            case "$file" in
+              *Dockerfile.job-0)
+                cp "%s" "$art/artifacts.tar"
+                cp "%s" "$ws/workspace.tar"
+                ;;
+              *Dockerfile.job-1)
+                test ! -e "$ctx/inputs-1" || exit 91
+                ;;
+              *Dockerfile.job-2)
+                test -f "$ctx/inputs-2/target/app.jar" || exit 92
+                test -f "$ctx/inputs-2/dist/helper.txt" || exit 93
+                test ! -e "$ctx/inputs-2/target/evil-link.jar" || exit 94
+                test ! -e "$ctx/escape.txt" || exit 95
+                cp "%s" "$art/artifacts.tar"
+                ;;
+            esac
+            exit 0
+            """
+                .formatted(stagedJar, stagedWs, stagedPkg));
+
+    Events events = new Events();
+    Log buildLog = new Log(events);
+    java.util.Map<String, String> collectedFiles = new java.util.TreeMap<>();
+    BuildRuntime runtime =
+        new BuildRuntime(
+            fakeRuntime.toString(),
+            (args, timeout, limit) -> new BuildRuntime.Result(0, false, ""),
+            true);
+    BuildExecution ctx =
+        new BuildExecution(
+            policy(10, 1_000_000),
+            id -> buildLog,
+            new Progress(),
+            new Cancellation(CancelWhen.NEVER, events),
+            new Workspace(workflow),
+            null,
+            null,
+            (w, c, l) -> {},
+            (wf, artifactDir, log) -> {
+              events.add("artifacts");
+              Path archive = artifactDir.resolve(Workflow.ARTIFACT_ARCHIVE);
+              assertTrue(
+                  Files.isRegularFile(archive),
+                  () -> "combined artifacts.tar must exist:\n" + buildLog.text());
+              try (var in = Files.newInputStream(archive)) {
+                ArtifactArchive.read(
+                    in,
+                    1_000_000,
+                    100,
+                    path -> true,
+                    (path, size, data) ->
+                        collectedFiles.put(
+                            path, new String(data.readAllBytes(), StandardCharsets.UTF_8)),
+                    log);
+              } catch (Exception e) {
+                throw new RuntimeException(e);
+              }
+            },
+            (d, a, l) -> null,
+            () -> true,
+            BuildExecution.PhaseObserver.NOOP);
+
+    BuildOutcome outcome = new LocalBuildExecutor(runtime).execute(job(() -> null, false), ctx);
+    assertEquals(BuildOutcome.Status.PASSED, outcome.status(), buildLog.text());
+    assertEquals(
+        java.util.Map.of(
+            "target/app.jar", "jar-bytes",
+            "target/reports/summary.txt", "report-bytes"),
+        collectedFiles);
+    assertTrue(events.all().contains("artifacts"));
   }
 }

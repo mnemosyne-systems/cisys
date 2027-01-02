@@ -48,7 +48,7 @@ final class AgentArtifacts implements BuildExecution.ArtifactCollector {
               buildId,
               session,
               archive,
-              workflow.artifacts(),
+              workflow.allArtifacts(),
               cancellation == null ? () -> false : cancellation::isCancelled);
       for (String note : stored.notes()) {
         log.accept(note);

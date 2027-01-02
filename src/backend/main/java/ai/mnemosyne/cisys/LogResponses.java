@@ -20,8 +20,18 @@ final class LogResponses {
    * this response without downloading the whole log again.
    */
   static Response stream(BuildLogs logs, long buildId, long size, BuildLogs.Range range) {
-    return Response.ok(
-            (StreamingOutput) out -> logs.streamTo(buildId, out, range.offset(), range.length()))
+    return response(
+        out -> logs.streamTo(buildId, out, range.offset(), range.length()), size, range);
+  }
+
+  /** Streams an individual job's log range with the same headers as {@link #stream}. */
+  static Response streamJob(BuildLogs logs, long jobId, long size, BuildLogs.Range range) {
+    return response(
+        out -> logs.streamJobTo(jobId, out, range.offset(), range.length()), size, range);
+  }
+
+  private static Response response(StreamingOutput body, long size, BuildLogs.Range range) {
+    return Response.ok(body)
         .type("text/plain; charset=UTF-8")
         .header("X-Log-Size", size)
         .header("X-Log-Offset", range.offset())

@@ -10,6 +10,8 @@ package ai.mnemosyne.cisys;
 
 import java.nio.file.Path;
 import java.time.Duration;
+import java.time.Instant;
+import java.util.List;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
@@ -26,7 +28,68 @@ record BuildExecution(
     ArtifactCollector artifacts,
     BuildNetwork network,
     BooleanSupplier available,
-    PhaseObserver phases) {
+    PhaseObserver phases,
+    JobObserver jobs) {
+
+  BuildExecution(
+      BuildPolicy policy,
+      LogFactory logs,
+      BuildProgress progress,
+      BuildCancellation cancellation,
+      WorkspaceSource workspace,
+      BuildCache cache,
+      SecretProvider secrets,
+      ReportRunner reports,
+      ArtifactCollector artifacts,
+      BuildNetwork network,
+      BooleanSupplier available,
+      PhaseObserver phases) {
+    this(
+        policy,
+        logs,
+        progress,
+        cancellation,
+        workspace,
+        cache,
+        secrets,
+        reports,
+        artifacts,
+        network,
+        available,
+        phases,
+        JobObserver.NOOP);
+  }
+
+  /** Terminal status reported for each planned job. */
+  enum JobStatus {
+    PASSED,
+    FAILED,
+    CANCELLED,
+    SKIPPED
+  }
+
+  /** Planned job metadata in topological execution order. */
+  record PlannedJob(int position, String name, List<String> needs, Integer timeoutMinutes) {}
+
+  /** Receives independent job lifecycle and log hooks during local build execution. */
+  interface JobObserver {
+    JobObserver NOOP = new JobObserver() {};
+
+    default void planned(List<PlannedJob> jobs) {}
+
+    default BuildLog openLog(int position, String name) {
+      return null;
+    }
+
+    default void started(int position, Instant startedAt) {}
+
+    default void finished(
+        int position,
+        JobStatus status,
+        Integer exitCode,
+        boolean logTruncated,
+        Instant finishedAt) {}
+  }
 
   /** Observable phases of backend-local build execution. Labels are fixed and bounded. */
   enum Phase {

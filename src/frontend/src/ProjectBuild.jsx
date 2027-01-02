@@ -28,6 +28,7 @@ import {
 import PageHeader from "./components/layout/PageHeader";
 import BuildStatus, { InconsistentMark } from "./BuildStatus";
 import BuildComments from "./BuildComments";
+import BuildJobs from "./BuildJobs";
 import BuildReports from "./BuildReports";
 import BuildArtifacts from "./BuildArtifacts";
 import { BuildLogPanel } from "./BuildLogView";
@@ -393,6 +394,7 @@ export default function ProjectBuild({
           </dl>
         </CardContent>
       </Card>
+      <BuildJobs name={name} build={build} load={load} onRefresh={loadBuild} />
       <Card className="project-card">
         <CardContent>
           <BuildLogPanel

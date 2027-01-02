@@ -50,7 +50,15 @@ final class BuildRuntime {
   private volatile String podmanVersion;
 
   BuildRuntime(String runtime, RuntimeCommand commands) {
-    this(runtime, commands, "podman".equals(runtime));
+    this(runtime, commands, isPodmanExecutable(runtime));
+  }
+
+  private static boolean isPodmanExecutable(String runtime) {
+    if (runtime == null || runtime.isBlank()) {
+      return false;
+    }
+    Path file = Path.of(runtime).getFileName();
+    return file != null && "podman".equals(file.toString());
   }
 
   /** A seam for tests that run a fake runtime executable as Podman. */
@@ -485,7 +493,7 @@ final class BuildRuntime {
       return r.output()
           .lines()
           .map(String::strip)
-          .filter(n -> n.matches("(localhost/)?cisys-build-[0-9]+(-prepare|-base)?"))
+          .filter(n -> n.matches("(localhost/)?cisys-build-[0-9]+(-prepare|-base|-job-[0-9]+)?"))
           .distinct()
           .toList();
     } catch (Exception e) {
@@ -560,7 +568,7 @@ final class BuildRuntime {
         continue;
       }
       String name = f[0] + ":" + f[1];
-      if (!f[0].matches("(localhost/)?cisys-build-[0-9]+(-prepare|-base)?")
+      if (!f[0].matches("(localhost/)?cisys-build-[0-9]+(-prepare|-base|-job-[0-9]+)?")
           && name.matches(IMAGE_NAME)) {
         images.putIfAbsent(name, new LocalImage(name, f[2], f[3], f[4]));
       }

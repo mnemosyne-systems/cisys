@@ -832,5 +832,30 @@ CREATE TABLE IF NOT EXISTS projectsecret (
 );
 CREATE SEQUENCE IF NOT EXISTS projectsecret_seq START WITH 1 INCREMENT BY 50;
 
+-- Independent job executions of a build, in topological DAG order. They go with the build, and
+-- the lo_manage trigger unlinks each job's log large object.
+CREATE TABLE IF NOT EXISTS buildjob (
+    id bigint GENERATED ALWAYS AS IDENTITY,
+    buildid bigint NOT NULL,
+    position integer NOT NULL,
+    name character varying(200) NOT NULL,
+    needs text,
+    status character varying(20) NOT NULL DEFAULT 'QUEUED',
+    exitcode integer,
+    timeoutminutes integer,
+    logoid lo,
+    logtruncated boolean NOT NULL DEFAULT false,
+    startedat timestamp(6) with time zone,
+    finishedat timestamp(6) with time zone,
+    CONSTRAINT buildjob_pkey PRIMARY KEY (id),
+    CONSTRAINT buildjob_build FOREIGN KEY (buildid) REFERENCES build (id) ON DELETE CASCADE,
+    CONSTRAINT buildjob_build_name UNIQUE (buildid, name),
+    CONSTRAINT buildjob_status_check CHECK (status IN ('QUEUED', 'RUNNING', 'PASSED', 'FAILED', 'CANCELLED', 'SKIPPED'))
+);
+CREATE INDEX IF NOT EXISTS buildjob_build_position ON buildjob (buildid, position);
+CREATE OR REPLACE TRIGGER buildjob_lo_manage
+    BEFORE UPDATE OF logoid OR DELETE ON buildjob
+    FOR EACH ROW EXECUTE FUNCTION lo_manage(logoid);
+
 -- Ensure the singleton settings row exists so pessimistic locks always have a row to lock.
 INSERT INTO settings (id) VALUES (1) ON CONFLICT (id) DO NOTHING;

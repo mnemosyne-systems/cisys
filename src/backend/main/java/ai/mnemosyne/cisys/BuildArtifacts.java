@@ -167,22 +167,7 @@ public class BuildArtifacts {
    * does, but not a leading dot.
    */
   static Pattern pattern(String path) {
-    StringBuilder p = new StringBuilder();
-    String[] segments = path.split("/");
-    for (int i = 0; i < segments.length; i++) {
-      if (i > 0) {
-        p.append('/');
-      }
-      String segment = segments[i];
-      if (segment.startsWith("*")) {
-        p.append("(?!\\.)");
-      }
-      for (String part : segment.split("\\*", -1)) {
-        p.append(Pattern.quote(part)).append("[^/]*");
-      }
-      p.setLength(p.length() - "[^/]*".length());
-    }
-    return Pattern.compile(p + "(/.*)?");
+    return ArtifactArchive.pattern(path);
   }
 
   /**

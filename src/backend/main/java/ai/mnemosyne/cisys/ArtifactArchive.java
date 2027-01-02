@@ -16,6 +16,7 @@ import java.util.HashSet;
 import java.util.Set;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
+import java.util.regex.Pattern;
 
 /**
  * Reads the tar archive a build's collect script wrote. The steps can write that file themselves,
@@ -140,6 +141,29 @@ final class ArtifactArchive {
       log.accept("==> Artifacts damaged: the archive ends early or is malformed");
       return new Result(files, bytes, true);
     }
+  }
+
+  /**
+   * A file at {@code path} or below it, with {@code *} matching within one segment as the shell
+   * does, but not a leading dot.
+   */
+  static Pattern pattern(String path) {
+    StringBuilder p = new StringBuilder();
+    String[] segments = path.split("/");
+    for (int i = 0; i < segments.length; i++) {
+      if (i > 0) {
+        p.append('/');
+      }
+      String segment = segments[i];
+      if (segment.startsWith("*")) {
+        p.append("(?!\\.)");
+      }
+      for (String part : segment.split("\\*", -1)) {
+        p.append(Pattern.quote(part)).append("[^/]*");
+      }
+      p.setLength(p.length() - "[^/]*".length());
+    }
+    return Pattern.compile(p + "(/.*)?");
   }
 
   /** Why an entry type is skipped, or null for a regular file. */

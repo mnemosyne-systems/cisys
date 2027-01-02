@@ -403,4 +403,51 @@ public class ProjectPageResource {
     }
     return LogResponses.stream(logs, buildId, size, range);
   }
+
+  /** The build's jobs in topological execution order. */
+  @GET
+  @Path("/builds/{buildId}/jobs")
+  public List<BuildJobExecution.View> jobs(
+      @PathParam("name") String name, @PathParam("buildId") Long buildId) {
+    Project p = access.visible(name);
+    Build b = Build.findById(buildId);
+    if (b == null || !p.id.equals(b.projectId)) {
+      throw new NotFoundException();
+    }
+    return BuildJobExecution.of(buildId).stream().map(BuildJobExecution::toView).toList();
+  }
+
+  /**
+   * Streams an individual job's log. Anonymous callers are capped at {@code
+   * cisys.public.log-max-bytes} per response, matching the build log endpoint.
+   */
+  @GET
+  @Path("/builds/{buildId}/jobs/{jobId}/log")
+  @Produces("text/plain; charset=UTF-8")
+  public Response jobLog(
+      @PathParam("name") String name,
+      @PathParam("buildId") Long buildId,
+      @PathParam("jobId") Long jobId,
+      @QueryParam("offset") Long offset,
+      @QueryParam("limit") Long limit,
+      @QueryParam("tail") Long tail) {
+    Project p = access.visible(name);
+    Build b = Build.findById(buildId);
+    if (b == null || !p.id.equals(b.projectId)) {
+      throw new NotFoundException();
+    }
+    BuildJobExecution job = BuildJobExecution.findById(jobId);
+    if (job == null || !buildId.equals(job.buildId)) {
+      throw new NotFoundException();
+    }
+    long size = logs.sizeJob(jobId);
+    long maxBytes = identity.isAnonymous() ? publicLogMaxBytes : -1;
+    BuildLogs.Range range;
+    try {
+      range = BuildLogs.range(size, offset, limit, tail, maxBytes);
+    } catch (IllegalArgumentException e) {
+      throw new BadRequestException(e.getMessage());
+    }
+    return LogResponses.streamJob(logs, jobId, size, range);
+  }
 }

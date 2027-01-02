@@ -43,6 +43,8 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import org.eclipse.jgit.transport.UsernamePasswordCredentialsProvider;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.json.JsonMapper;
 
 /** Queues builds and runs each one in a container, within the configured limits. */
 @ApplicationScoped
@@ -92,6 +94,9 @@ public class BuildRunner {
     if (!"podman".equals(runtime)) {
       if (workflow.hasArtifacts()) {
         throw new Workflow.InvalidWorkflowException("Artifacts are not supported with docker");
+      }
+      if (workflow.hasSharedWorkspaces()) {
+        throw new Workflow.InvalidWorkflowException("Workspaces are not supported with docker");
       }
       if (!workflow.secrets().isEmpty()) {
         throw new Workflow.InvalidWorkflowException("Secrets are not supported with docker");
@@ -191,7 +196,7 @@ public class BuildRunner {
               Files.newInputStream(archive, java.nio.file.LinkOption.NOFOLLOW_LINKS))) {
         r =
             artifacts.store(
-                id, workflow.artifacts(), in, limits[0] * 1024L * 1024L, limits[1], log);
+                id, workflow.allArtifacts(), in, limits[0] * 1024L * 1024L, limits[1], log);
       }
       log.accept(
           "==> Artifacts: "
@@ -540,6 +545,24 @@ public class BuildRunner {
                 b.trigger,
                 b.status,
                 BuildMetrics.durationBetween(b.startedAt, b.finishedAt));
+            for (BuildJobExecution job : BuildJobExecution.of(id)) {
+              if (job.status == BuildJobExecution.Status.RUNNING) {
+                Throwable jobFailure =
+                    logs.appendJobLine(
+                        job.id, cancelled ? "Build cancelled" : "Server restarted during build");
+                job.status =
+                    cancelled
+                        ? BuildJobExecution.Status.CANCELLED
+                        : BuildJobExecution.Status.FAILED;
+                job.finishedAt = b.finishedAt;
+                if (jobFailure != null) {
+                  job.logTruncated = true;
+                }
+              } else if (job.status == BuildJobExecution.Status.QUEUED) {
+                job.status = BuildJobExecution.Status.SKIPPED;
+                job.finishedAt = b.finishedAt;
+              }
+            }
           });
     }
     ready = true;
@@ -1035,7 +1058,8 @@ public class BuildRunner {
               (workflow, artifactDir, log) -> collectArtifacts(id, workflow, artifactDir, log),
               (dir, allowlist, log) -> network(dir, allowlist, log),
               BuildRunner::running,
-              metrics == null ? BuildExecution.PhaseObserver.NOOP : metrics);
+              metrics == null ? BuildExecution.PhaseObserver.NOOP : metrics,
+              new JobLifecycle(id));
       BuildOutcome outcome = new LocalBuildExecutor(runtimeInstance()).execute(job, ctx);
       complete(
           new Completion(
@@ -1085,6 +1109,98 @@ public class BuildRunner {
     public void dockerfile(String text) {
       QuarkusTransaction.requiringNew()
           .run(() -> Build.update("dockerfile = ?1 where id = ?2", text, id));
+    }
+  }
+
+  private static final JsonMapper JSON = new JsonMapper();
+
+  /** Persists independent job rows and opens per-job logs during a local build attempt. */
+  final class JobLifecycle implements BuildExecution.JobObserver {
+    private final long buildId;
+    private final List<Long> jobIds = new ArrayList<>();
+
+    JobLifecycle(long buildId) {
+      this.buildId = buildId;
+    }
+
+    @Override
+    public void planned(List<BuildExecution.PlannedJob> jobs) {
+      List<Long> created =
+          QuarkusTransaction.requiringNew()
+              .call(() -> {
+                List<Long> ids = new ArrayList<>(jobs.size());
+                for (BuildExecution.PlannedJob pj : jobs) {
+                  BuildJobExecution row = new BuildJobExecution();
+                  row.buildId = buildId;
+                  row.position = pj.position();
+                  row.name = pj.name();
+                  row.needs = encodeNeeds(pj.needs());
+                  row.status = BuildJobExecution.Status.QUEUED;
+                  row.timeoutMinutes = pj.timeoutMinutes();
+                  row.persist();
+                  ids.add(row.id);
+                }
+                return ids;
+              });
+      jobIds.clear();
+      jobIds.addAll(created);
+    }
+
+    @Override
+    public BuildLog openLog(int position, String name) {
+      if (position < 0 || position >= jobIds.size()) {
+        return null;
+      }
+      return logs.openJob(jobIds.get(position));
+    }
+
+    @Override
+    public void started(int position, Instant startedAt) {
+      if (position < 0 || position >= jobIds.size()) {
+        return;
+      }
+      long jobId = jobIds.get(position);
+      QuarkusTransaction.requiringNew()
+          .run(() ->
+              BuildJobExecution.update(
+                  "status = ?1, startedAt = ?2 where id = ?3",
+                  BuildJobExecution.Status.RUNNING,
+                  startedAt,
+                  jobId));
+    }
+
+    @Override
+    public void finished(
+        int position,
+        BuildExecution.JobStatus status,
+        Integer exitCode,
+        boolean logTruncated,
+        Instant finishedAt) {
+      if (position < 0 || position >= jobIds.size()) {
+        return;
+      }
+      long jobId = jobIds.get(position);
+      BuildJobExecution.Status mapped = BuildJobExecution.Status.valueOf(status.name());
+      QuarkusTransaction.requiringNew()
+          .run(() ->
+              BuildJobExecution.update(
+                  "status = ?1, exitCode = ?2, logTruncated = ?3, finishedAt = ?4 where id = ?5",
+                  mapped,
+                  exitCode,
+                  logTruncated,
+                  finishedAt,
+                  jobId));
+    }
+
+    private static String encodeNeeds(List<String> needs) {
+      if (needs == null || needs.isEmpty()) {
+        return null;
+      }
+      try {
+        return JSON.writeValueAsString(needs);
+      } catch (JacksonException e) {
+        throw new IllegalStateException(e);
+      }
     }
   }
 
